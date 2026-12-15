@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+/* フェーズ1は明るい配色のみ（スマホの屋外撮影で見やすいように） */
+:root {
+  color-scheme: light;
+}
+
+body {
+  background: #ffffff;
+  color: #171717;
+  font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@layer components {
+  .btn-primary {
+    @apply rounded-xl bg-blue-700 px-4 py-3 font-bold text-white active:bg-blue-800 disabled:opacity-50;
+  }
+  .btn-secondary {
+    @apply rounded-xl border border-neutral-300 bg-white px-4 py-3 text-neutral-800 active:bg-neutral-100 disabled:opacity-50;
+  }
+  .field {
+    @apply flex flex-col gap-1 text-sm text-neutral-700;
+  }
+  .field input:not([type="radio"]):not([type="range"]), .field select, .field textarea, input.w-36 {
+    @apply rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base text-neutral-900;
+  }
+  .field input[type="range"] {
+    @apply w-full accent-blue-700;
+  }
+  .hint {
+    @apply text-xs text-neutral-500;
+  }
+  .seg {
+    @apply flex flex-wrap gap-2;
+  }
+  .seg label {
+    @apply flex items-center gap-1 rounded-lg border border-neutral-300 px-3 py-2;
+  }
+  .chips {
+    @apply flex flex-wrap gap-2 rounded-lg;
+  }
+  .chips button {
+    @apply rounded-full border border-neutral-300 px-3 py-2 text-sm;
+  }
+  .chips button[aria-pressed="true"] {
+    @apply border-blue-700 bg-blue-700 text-white;
+  }
+  /* AIの自信が低い項目 */
+  .low-confidence {
+    @apply bg-yellow-100 ring-2 ring-yellow-400;
+  }
+}

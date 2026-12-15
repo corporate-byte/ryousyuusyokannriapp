@@ -1,0 +1,116 @@
+"use client";
+import { supabaseBrowser } from "@/lib/supabase/client";
+
+export type ReceiptSource = "camera" | "gallery" | "pdf" | "video";
+
+export async function sha256Hex(blob: Blob): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** AI読み取り用に縮小した JPEG（base64）を作る。原本はそのままドライブへ送る */
+export async function downscaleForScan(file: Blob, maxSide = 1600): Promise<{ data: string; mediaType: string }> {
+  if (file.type === "application/pdf") {
+    return { data: await blobToBase64(file), mediaType: "application/pdf" };
+  }
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const w = Math.round(bmp.width * scale);
+  const h = Math.round(bmp.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d")!.drawImage(bmp, 0, 0, w, h);
+  bmp.close();
+  const out: Blob = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("画像の変換に失敗しました"))), "image/jpeg", 0.85));
+  return { data: await blobToBase64(out), mediaType: "image/jpeg" };
+}
+
+async function blobToBase64(b: Blob): Promise<string> {
+  const buf = new Uint8Array(await b.arrayBuffer());
+  let s = "";
+  for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function jsonOrThrow(res: Response) {
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? body.message ?? `エラー（${res.status}）`);
+  return body;
+}
+
+/** 原本をそのままの解像度で利用者のGoogleドライブへ送る */
+export async function uploadToDrive(file: Blob, name: string): Promise<string> {
+  const { accessToken, folderId } = await jsonOrThrow(await fetch("/api/google/token", { cache: "no-store" }));
+  const boundary = `b${crypto.randomUUID()}`;
+  const meta = JSON.stringify({ name, parents: [folderId], mimeType: file.type || "application/octet-stream" });
+  const body = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`,
+    `--${boundary}\r\nContent-Type: ${file.type || "application/octet-stream"}\r\n\r\n`,
+    file,
+    `\r\n--${boundary}--`,
+  ]);
+  const res = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": `multipart/related; boundary=${boundary}` },
+    body,
+  });
+  if (!res.ok) throw new Error(`ドライブへの保存に失敗しました（${res.status}）`);
+  return (await res.json()).id as string;
+}
+
+export type ScanResult = {
+  doc_type: string;
+  date: string | null;
+  vendor: string | null;
+  total: number | null;
+  amount_10: number | null;
+  amount_8: number | null;
+  invoice_number: string | null;
+  payment_method: "cash" | "card" | "e_money" | "qr" | "bank" | "unknown";
+  items: { name: string; amount: number | null; reduced_rate: boolean }[];
+  summary: string;
+  category: string;
+  low_confidence: string[];
+  warnings: string[];
+};
+
+export type Captured = {
+  receiptId: string;
+  duplicateOf: string | null;
+  scan: ScanResult | null;
+  scanError: string | null;
+  previewUrl: string;
+};
+
+/** 撮影 → ハッシュ → ドライブ保存 → 登録 → AI読み取り を一気に行う */
+export async function captureReceipt(file: File, source: ReceiptSource, onStep?: (s: string) => void): Promise<Captured> {
+  onStep?.("画像を準備中…");
+  const [hash, small] = await Promise.all([sha256Hex(file), downscaleForScan(file)]);
+  const stamp = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(/[-: ]/g, "").slice(0, 14);
+  const ext = file.type === "application/pdf" ? "pdf" : (file.type.split("/")[1] ?? "jpg").replace("jpeg", "jpg");
+
+  onStep?.("ドライブに保存中…");
+  const driveFileId = await uploadToDrive(file, `receipt_${stamp}_${hash.slice(0, 8)}.${ext}`);
+  const { receiptId, duplicateOf } = await jsonOrThrow(await fetch("/api/receipts", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ driveFileId, sha256: hash, source }),
+  }));
+
+  onStep?.("AIが読み取り中…");
+  let scan: ScanResult | null = null;
+  let scanError: string | null = null;
+  const { data, error } = await supabaseBrowser().functions.invoke("scan-receipt", {
+    body: { receipt_id: receiptId, data: small.data, media_type: small.mediaType,
+      today: new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" }) },
+  });
+  if (error) {
+    let msg = "読み取りに失敗しました。手入力してください";
+    try { msg = (await (error as { context?: Response }).context?.json())?.message ?? msg; } catch { /* そのまま */ }
+    scanError = msg;
+  } else {
+    scan = data.result as ScanResult;
+  }
+  const previewUrl = file.type === "application/pdf" ? "" : `data:${small.mediaType};base64,${small.data}`;
+  return { receiptId, duplicateOf, scan, scanError, previewUrl };
+}
