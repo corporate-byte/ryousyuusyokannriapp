@@ -49,8 +49,55 @@ export const THUMB_W = 40;
 export const THUMB_H = 60;
 export type Thumb = Float32Array; // THUMB_W x THUMB_H、平均0・標準偏差1に正規化
 
-/** 比較用の小さな画像：輪郭の強さを縮めて、明るさの違いに影響されないよう正規化する */
-export function thumbnail(g: Gray): Thumb {
+export type Box = { x0: number; y0: number; x1: number; y1: number };
+
+/**
+ * 領収書（明るい紙）が写っている範囲を大まかに求める。
+ * 近づけたり離したりしても同じ領収書を同じと分かるよう、比べる前にこの範囲だけ切り出す。
+ * 紙が見つからない（画面いっぱい・背景も明るい等）ときは画像全体を返す。
+ */
+export function paperBox(g: Gray): Box {
+  const { width: w, height: h, data: d } = g;
+  const all: Box = { x0: 0, y0: 0, x1: w, y1: h };
+  // 大津の方法で「明るい」の基準を決める
+  const hist = new Array(256).fill(0);
+  for (const v of d) hist[v | 0]++;
+  const n = d.length;
+  let sumAll = 0;
+  for (let i = 0; i < 256; i++) sumAll += i * hist[i];
+  let wB = 0, sumB = 0, best = 0, th = 128;
+  for (let i = 0; i < 256; i++) {
+    wB += hist[i];
+    if (wB === 0 || wB === n) continue;
+    sumB += i * hist[i];
+    const mB = sumB / wB, mF = (sumAll - sumB) / (n - wB);
+    const between = wB * (n - wB) * (mB - mF) ** 2;
+    if (between > best) { best = between; th = i; }
+  }
+  const rows = new Array(h).fill(0), cols = new Array(w).fill(0);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[y * w + x] > th) { rows[y]++; cols[x]++; }
+  // 明るい画素が一定以上ある行・列のうち、いちばん長く続く範囲
+  const longestRun = (arr: number[], len: number, minCount: number): [number, number] => {
+    let bs = 0, be = 0, s0 = -1;
+    for (let i = 0; i <= arr.length; i++) {
+      const on = i < arr.length && arr[i] >= minCount;
+      if (on && s0 < 0) s0 = i;
+      if (!on && s0 >= 0) { if (i - s0 > be - bs) { bs = s0; be = i; } s0 = -1; }
+    }
+    return be - bs >= len ? [bs, be] : [-1, -1];
+  };
+  const [y0, y1] = longestRun(rows, h * 0.2, w * 0.15);
+  const [x0, x1] = longestRun(cols, w * 0.15, h * 0.15);
+  if (y0 < 0 || x0 < 0) return all;
+  const area = (x1 - x0) * (y1 - y0);
+  if (area < w * h * 0.08 || area > w * h * 0.97) return all;
+  return { x0, y0, x1, y1 };
+}
+
+/** 比較用の小さな画像：紙の範囲の輪郭の強さを縮めて、明るさの違いに影響されないよう正規化する */
+export function thumbnail(full: Gray): Thumb {
+  const b = paperBox(full);
+  const g = crop(full, b);
   const { width: w, height: h, data: d } = g;
   const edge = new Float32Array(w * h);
   for (let y = 1; y < h - 1; y++) {
@@ -110,57 +157,81 @@ export function similarity(a: Thumb, b: Thumb, maxShift = 3): number {
   return best;
 }
 
+function crop(g: Gray, b: Box): Gray {
+  if (b.x0 === 0 && b.y0 === 0 && b.x1 === g.width && b.y1 === g.height) return g;
+  const w = b.x1 - b.x0, h = b.y1 - b.y0;
+  const data = new Uint8ClampedArray(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = g.data[(y + b.y0) * g.width + x + b.x0];
+  return { width: w, height: h, data };
+}
+
 export type FrameScore = { time: number; sharpness: number; contrast: number; thumb: Thumb };
 
 export type PickOptions = {
-  stillSimilarity?: number;  // 前のコマとこれ以上似ていれば「止めて映している」とみなす（下回ったら動いた＝区切り）
-  dupSimilarity?: number;    // 場面の代表どうしがこれ以上似ていれば同じ領収書として1枚にする
+  cutSimilarity?: number;    // 前のコマとの似ている度合いがこれ未満なら「別の物に変わった」とみなして区切る
+  cutAfterBlurSimilarity?: number; // ぶれたコマをはさんだ前後がこれ未満なら区切る（さっと差し替えた）
+  minBlurRun?: number;       // ぶれたコマがこれだけ続いたら「動かした」とみなして区切る
+  dupSimilarity?: number;    // 場面どうしがこれ以上似ていれば同じ領収書として1枚にする
   minSceneFrames?: number;   // 場面が短すぎる（映り込んだだけ）ものは除く
   minContrast?: number;      // 何も写っていないコマを除く
-  minSharpnessRatio?: number;// 全体の中央値に対してこれ未満のシャープさなら除く
+  minSharpnessRatio?: number;// 全体の中央値に対してこれ未満のシャープさは「ぶれたコマ」
 };
 
 /**
  * コマの列から、領収書1枚につき1コマ（いちばんシャープなもの）を選ぶ。
- *  1. 前のコマとほぼ同じ絵が続く間を「止めて映している場面」とする。大きく変わったら区切る
- *  2. 短すぎる場面（動かしている途中・映り込み）とひどくぼけた場面を除く
+ *  1. 「動かした」ところで区切る：ぶれたコマが続いた、または前のコマと全く違う絵になった
+ *     （1コマだけのピント迷い・手ぶれでは区切らない）
+ *  2. 短すぎる場面（映り込んだだけ）を除く
  *  3. 場面ごとに最もシャープなコマを代表にする
- *  4. 代表どうしがそっくりなら（手ぶれで場面が切れた・同じ領収書を映し直した）1枚にまとめる
+ *  4. 場面どうしがよく似ていれば（ぶれで区切れた・同じ領収書を映し直した）1枚にまとめる
+ *     比べるときは各場面のシャープな上位数コマ同士で最も似ている組み合わせを使う
  */
 export function pickFrames(frames: FrameScore[], opts: PickOptions = {}): FrameScore[] {
-  const { stillSimilarity = 0.88, dupSimilarity = 0.95, minSceneFrames = 2, minContrast = 12, minSharpnessRatio = 0.35 } = opts;
+  const { cutSimilarity = 0.8, cutAfterBlurSimilarity = 0.8, minBlurRun = 2, dupSimilarity = 0.9, minSceneFrames = 2, minContrast = 12, minSharpnessRatio = 0.35 } = opts;
   const usable = frames.filter((f) => f.contrast >= minContrast);
   if (usable.length === 0) return [];
 
   const sorted = usable.map((f) => f.sharpness).sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
-
   const minSharp = median * minSharpnessRatio;
-  const scenes: FrameScore[][] = [];
-  let broken = true;
-  for (const f of usable) {
-    // 動かしている最中のぶれたコマは場面の区切りとして扱う（前後の領収書がつながってしまうのを防ぐ）
-    if (f.sharpness < minSharp) { broken = true; continue; }
-    const cur = broken ? undefined : scenes.at(-1);
-    broken = false;
-    // 直前の数コマのどれかと同じ絵なら同じ場面（1コマだけぼけた・揺れたくらいでは区切らない）
-    const same = cur && cur.slice(-3).some((p) => similarity(p.thumb, f.thumb, 3) >= stillSimilarity);
-    if (same) cur.push(f);
-    else scenes.push([f]);
-  }
 
-  const picked: FrameScore[] = [];
-  for (const scene of scenes) {
-    if (scene.length < minSceneFrames) continue;
-    const best = scene.reduce((a, b) => (b.sharpness > a.sharpness ? b : a));
-    const dup = picked.findIndex((p) => similarity(p.thumb, best.thumb, 4) >= dupSimilarity);
-    if (dup >= 0) {
-      if (best.sharpness > picked[dup].sharpness) picked[dup] = best;
+  const scenes: FrameScore[][] = [];
+  let blurRun = 0;
+  let cut = true;
+  for (const f of usable) {
+    if (f.sharpness < minSharp) {
+      if (++blurRun >= minBlurRun) cut = true;
       continue;
     }
-    picked.push(best);
+    const cur = scenes.at(-1);
+    const th = blurRun > 0 ? cutAfterBlurSimilarity : cutSimilarity;
+    blurRun = 0;
+    if (!cut && cur && !cur.slice(-3).some((p) => similarity(p.thumb, f.thumb, 3) >= th)) cut = true;
+    if (cut || !cur) scenes.push([f]);
+    else cur.push(f);
+    cut = false;
   }
-  return picked.sort((a, b) => a.time - b.time);
+
+  type Group = { best: FrameScore; top: FrameScore[] };
+  const topOf = (fs: FrameScore[]) => [...fs].sort((a, b) => b.sharpness - a.sharpness).slice(0, 4);
+  const groupSim = (a: FrameScore[], b: FrameScore[]) => {
+    let m = -1;
+    for (const x of a) for (const y of b) m = Math.max(m, similarity(x.thumb, y.thumb, 4));
+    return m;
+  };
+  const groups: Group[] = [];
+  for (const scene of scenes) {
+    if (scene.length < minSceneFrames) continue;
+    const top = topOf(scene);
+    const dup = groups.find((g) => groupSim(g.top, top) >= dupSimilarity);
+    if (dup) {
+      dup.top = topOf([...dup.top, ...top]);
+      if (top[0].sharpness > dup.best.sharpness) dup.best = top[0];
+      continue;
+    }
+    groups.push({ best: top[0], top });
+  }
+  return groups.map((g) => g.best).sort((a, b) => a.time - b.time);
 }
 
 /** 動画の長さから、コマを取り出す時刻の一覧を作る（長い動画は間隔を広げる） */
@@ -182,4 +253,31 @@ export function sameReceipt(a: ScanKey, b: ScanKey, normalizeVendor: (s: string)
   const vb = normalizeVendor(b.vendor ?? "");
   // 支払先が片方読めていない場合は、日付と金額が同じなら同じとみなす
   return !va || !vb || va === vb || va.includes(vb) || vb.includes(va);
+}
+
+export type ReadFrame = {
+  sharpness: number;
+  key: ScanKey | null;   // 読み取れなかったコマは null
+  lowCount: number;      // 自信のない項目の数（少ないほど良く読めている）
+  notReceipt: boolean;
+};
+
+/**
+ * 読み取った内容（日付・金額・支払先）が同じコマを1つにまとめる。
+ * 代表は、よく読めている（自信のない項目が少ない）→ シャープ の順で選ぶ。
+ * 日付か金額が読めていないコマは、勝手にまとめず1枚として残す（読み漏れを防ぐ）。
+ */
+export function groupByContent(frames: ReadFrame[], normalizeVendor: (s: string) => string): { best: number; members: number[] }[] {
+  const groups: { best: number; members: number[] }[] = [];
+  const better = (a: number, b: number) =>
+    frames[a].lowCount !== frames[b].lowCount ? frames[a].lowCount < frames[b].lowCount : frames[a].sharpness > frames[b].sharpness;
+  frames.forEach((f, i) => {
+    const g = f.key && !f.notReceipt
+      ? groups.find((g) => { const o = frames[g.best]; return o.key && !o.notReceipt && sameReceipt(o.key, f.key!, normalizeVendor); })
+      : undefined;
+    if (!g) { groups.push({ best: i, members: [i] }); return; }
+    g.members.push(i);
+    if (better(i, g.best)) g.best = i;
+  });
+  return groups;
 }

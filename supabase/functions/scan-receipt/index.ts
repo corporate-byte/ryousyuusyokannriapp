@@ -1,6 +1,10 @@
 // 領収書の読み取り（Supabase Edge Function）
 // ブラウザが縮小した画像（またはPDF）を受け取り、Claude で読み取って結果を返す。
 // 画像は保存しない（原本は利用者のGoogleドライブにある）。読み取り結果は receipt_extractions に残す。
+// 呼び方は3通り：
+//   { receipt_id, data, media_type }  … 読み取って、その領収書の結果として記録
+//   { preview: true, data, media_type } … 保存前に内容だけ読む（動画で同じ領収書をまとめる用）。scan_previews に置く
+//   { receipt_id, preview_id }          … 先に読んだ結果をその領収書の結果として記録（AIは呼ばない）
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -88,22 +92,39 @@ Deno.serve(async (req) => {
   const user = auth?.user;
   if (!user) return json({ error: "unauthorized" }, 401);
 
-  let body: { receipt_id?: string; data?: string; media_type?: string; today?: string };
+  let body: { receipt_id?: string; data?: string; media_type?: string; today?: string; preview?: boolean; preview_id?: string };
   try {
     body = await req.json();
   } catch {
     return json({ error: "bad_request" }, 400);
   }
-  const { receipt_id, data, media_type } = body;
+  const { receipt_id, data, media_type, preview_id } = body;
+  const preview = body.preview === true;
+
+  // 本人の領収書か確認（RLS）
+  if (receipt_id) {
+    const { data: receipt } = await userDb.from("receipts").select("id").eq("id", receipt_id).maybeSingle();
+    if (!receipt) return json({ error: "not_found" }, 404);
+  }
+
+  // 先に読んだ結果を付ける（1回だけ・24時間以内・本人のもの）
+  if (preview_id) {
+    if (!receipt_id) return json({ error: "bad_request" }, 400);
+    const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const { data: claimed } = await admin.from("scan_previews")
+      .update({ used_at: new Date().toISOString(), receipt_id })
+      .eq("id", preview_id).eq("user_id", user.id).is("used_at", null).gte("created_at", since)
+      .select("model, result").maybeSingle();
+    if (!claimed) return json({ error: "preview_not_found", message: "先に読み取った結果が見つかりません。もう一度読み取ってください" }, 404);
+    await userDb.from("receipt_extractions").insert({ receipt_id, user_id: user.id, model: claimed.model, result: claimed.result });
+    return json({ result: claimed.result });
+  }
+
   const isPdf = media_type === "application/pdf";
-  if (!receipt_id || !data || !(isPdf || IMAGE_MIME.includes(media_type as ImageMime))) {
+  if ((!receipt_id && !preview) || !data || !(isPdf || IMAGE_MIME.includes(media_type as ImageMime))) {
     return json({ error: "bad_request", message: "画像が見つかりません" }, 400);
   }
   if (data.length * 0.75 > MAX_BYTES) return json({ error: "too_large", message: "画像が大きすぎます" }, 413);
-
-  // 本人の領収書か確認（RLS）
-  const { data: receipt } = await userDb.from("receipts").select("id").eq("id", receipt_id).maybeSingle();
-  if (!receipt) return json({ error: "not_found" }, 404);
 
   const { data: accounts } = await userDb.from("accounts").select("name").eq("selectable_for_expense", true).eq("archived", false).order("sort_order");
   const categories = (accounts ?? []).map((a: { name: string }) => a.name);
@@ -158,8 +179,13 @@ Deno.serve(async (req) => {
     if (result.total == null) low.add("total");
     result.low_confidence = [...low];
 
-    await userDb.from("receipt_extractions").insert({ receipt_id, user_id: user.id, model: MODEL, result });
-    return json({ result, used: quota.used, limit: quota.lim });
+    if (receipt_id) {
+      await userDb.from("receipt_extractions").insert({ receipt_id, user_id: user.id, model: MODEL, result });
+      return json({ result, used: quota.used, limit: quota.lim });
+    }
+    const { data: pv, error: pvErr } = await admin.from("scan_previews").insert({ user_id: user.id, model: MODEL, result }).select("id").single();
+    if (pvErr || !pv) throw new Error("preview_save_failed");
+    return json({ result, preview_id: pv.id, used: quota.used, limit: quota.lim });
   } catch (e) {
     await admin.rpc("refund_scan_quota", { p_user: user.id });
     if (e instanceof Anthropic.RateLimitError) {

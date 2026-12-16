@@ -83,8 +83,26 @@ export type Captured = {
   previewUrl: string;
 };
 
-/** 撮影 → ハッシュ → ドライブ保存 → 登録 → AI読み取り を一気に行う */
-export async function captureReceipt(file: File, source: ReceiptSource, onStep?: (s: string) => void): Promise<Captured> {
+const todayJst = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+
+async function invokeErrorMessage(error: unknown, fallback: string): Promise<string> {
+  try { return (await (error as { context?: Response }).context?.json())?.message ?? fallback; } catch { return fallback; }
+}
+
+export type Prescan = { previewId: string; result: ScanResult };
+
+/** 保存せずに内容だけ読み取る（動画で同じ領収書のコマをまとめるため）。結果は保存時にそのまま使う */
+export async function previewScan(file: Blob): Promise<Prescan> {
+  const small = await downscaleForScan(file);
+  const { data, error } = await supabaseBrowser().functions.invoke("scan-receipt", {
+    body: { preview: true, data: small.data, media_type: small.mediaType, today: todayJst() },
+  });
+  if (error) throw new Error(await invokeErrorMessage(error, "読み取りに失敗しました"));
+  return { previewId: data.preview_id as string, result: data.result as ScanResult };
+}
+
+/** 撮影 → ハッシュ → ドライブ保存 → 登録 → AI読み取り を一気に行う（prescan があれば読み取り結果を使い回す） */
+export async function captureReceipt(file: File, source: ReceiptSource, onStep?: (s: string) => void, prescan?: Prescan): Promise<Captured> {
   onStep?.("画像を準備中…");
   const [hash, small] = await Promise.all([sha256Hex(file), downscaleForScan(file)]);
   const stamp = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(/[-: ]/g, "").slice(0, 14);
@@ -101,13 +119,12 @@ export async function captureReceipt(file: File, source: ReceiptSource, onStep?:
   let scan: ScanResult | null = null;
   let scanError: string | null = null;
   const { data, error } = await supabaseBrowser().functions.invoke("scan-receipt", {
-    body: { receipt_id: receiptId, data: small.data, media_type: small.mediaType,
-      today: new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" }) },
+    body: prescan
+      ? { receipt_id: receiptId, preview_id: prescan.previewId }
+      : { receipt_id: receiptId, data: small.data, media_type: small.mediaType, today: todayJst() },
   });
   if (error) {
-    let msg = "読み取りに失敗しました。手入力してください";
-    try { msg = (await (error as { context?: Response }).context?.json())?.message ?? msg; } catch { /* そのまま */ }
-    scanError = msg;
+    scanError = await invokeErrorMessage(error, "読み取りに失敗しました。手入力してください");
   } else {
     scan = data.result as ScanResult;
   }

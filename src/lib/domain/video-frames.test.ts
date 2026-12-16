@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contrast, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
+import { contrast, groupByContent, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
 import { vendorKey } from "./validate";
 
 // テスト用の「領収書」：乱数で作った横線の模様。seed が違えば別の領収書
@@ -112,5 +112,25 @@ describe("取り出す時刻", () => {
     const t = sampleTimes(600);
     expect(t.length).toBeLessThanOrEqual(361);
     expect(t[1] - t[0]).toBeCloseTo(600 / 360, 2);
+  });
+});
+
+describe("読み取った内容でまとめる", () => {
+  const f = (date: string | null, total: number | null, vendor: string | null, sharpness = 100, lowCount = 0, notReceipt = false) =>
+    ({ sharpness, lowCount, notReceipt, key: date || total ? { date, total, vendor } : null });
+  it("同じ内容のコマは1つにまとめ、よく読めているものを代表にする", () => {
+    const g = groupByContent([
+      f("2026-12-01", 1100, "ローソン", 100, 2),
+      f("2026-12-01", 2500, "スタバ"),
+      f("2026-12-01", 1100, "株式会社ローソン", 50, 0),
+      f("2026-12-01", 1100, "ローソン", 200, 1),
+    ], vendorKey);
+    expect(g).toHaveLength(2);
+    expect(g[0].members).toEqual([0, 2, 3]);
+    expect(g[0].best).toBe(2);
+  });
+  it("日付・金額が読めていないもの、領収書でないものはまとめない", () => {
+    const g = groupByContent([f(null, null, null), f(null, null, null), f("2026-12-01", 1100, "A", 1, 0, true), f("2026-12-01", 1100, "A", 1, 0, true)], vendorKey);
+    expect(g).toHaveLength(4);
   });
 });

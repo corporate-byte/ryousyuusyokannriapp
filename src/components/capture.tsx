@@ -1,13 +1,13 @@
 "use client";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { captureReceipt, type Captured, type ReceiptSource } from "@/lib/client/upload";
+import { captureReceipt, type Captured, type Prescan, type ReceiptSource } from "@/lib/client/upload";
 import { TransactionForm, valuesFromScan, type AccountOption } from "./transaction-form";
 import { VideoCapture } from "./video-capture";
 import { sameReceipt, type ScanKey } from "@/lib/domain/video-frames";
 import { vendorKey } from "@/lib/domain/validate";
 
-type Item = { file: File; source: ReceiptSource; batch: string; state: "waiting" | "working" | "ready" | "error"; step?: string; result?: Captured; error?: string };
+type Item = { file: File; source: ReceiptSource; batch: string; prescan?: Prescan; state: "waiting" | "working" | "ready" | "error"; step?: string; result?: Captured; error?: string };
 
 const keyOf = (c?: Captured): ScanKey | null => (c?.scan ? { date: c.scan.date, total: c.scan.total, vendor: c.scan.vendor } : null);
 
@@ -29,10 +29,10 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
     return others.some((o) => o.receiptId !== current.result!.receiptId && sameReceipt(o.key, k, vendorKey));
   })();
 
-  function add(files: FileList | File[] | null, source: ReceiptSource) {
+  function add(files: FileList | File[] | null, source: ReceiptSource, prescans?: (Prescan | undefined)[]) {
     if (!files?.length) return;
     const batch = crypto.randomUUID();
-    const items: Item[] = [...files].map((f) => ({ file: f, source: f.type === "application/pdf" ? "pdf" : source, batch, state: "waiting" }));
+    const items: Item[] = [...files].map((f, i) => ({ file: f, source: f.type === "application/pdf" ? "pdf" : source, batch, prescan: prescans?.[i], state: "waiting" }));
     setQueue((q) => [...q, ...items]);
     // 並べた順に表示しつつ、読み取りは裏で進める
     items.forEach((it) => void run(it));
@@ -42,7 +42,8 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
     const update = (patch: Partial<Item>) => setQueue((q) => q.map((x) => (x.file === item.file ? { ...x, ...patch } : x)));
     update({ state: "working" });
     try {
-      const result = await captureReceipt(item.file, item.source, (step) => update({ step }));
+      // 動画で先に読んだ結果があれば使い回す（AIを2回呼ばない）
+      const result = await captureReceipt(item.file, item.source, (step) => update({ step }), item.prescan);
       update({ state: "ready", result });
     } catch (e) {
       update({ state: "error", error: e instanceof Error ? e.message : String(e) });
@@ -74,7 +75,7 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
         <>
           <button className="btn-primary h-28 text-xl" onClick={() => camera.current?.click()}>📷 領収書を撮る</button>
           <button className="btn-secondary" onClick={() => gallery.current?.click()}>写真・PDFから選ぶ（複数OK）</button>
-          <VideoCapture onConfirm={(files) => add(files, "video")} />
+          <VideoCapture onConfirm={(picks) => add(picks.map((p) => p.file), "video", picks.map((p) => p.prescan))} />
         </>
       )}
 
