@@ -1,15 +1,16 @@
 "use client";
 import { useRef, useState } from "react";
 import { extractReceiptFrames, type ExtractedFrame } from "@/lib/client/video";
-import { previewScan, type Prescan } from "@/lib/client/upload";
-import { groupByContent } from "@/lib/domain/video-frames";
+import { previewScan, type Prescan, type ScanResult } from "@/lib/client/upload";
+import { groupByContent, mergeScans } from "@/lib/domain/video-frames";
 import { vendorKey } from "@/lib/domain/validate";
 
-export type VideoPick = { file: File; prescan?: Prescan };
+export type VideoPick = { file: File; prescan?: Prescan; merged?: ScanResult };
 
 type Found = {
   frame: ExtractedFrame;
   prescan?: Prescan;
+  scan?: ScanResult;     // まとめたコマの読み取り結果を合わせたもの
   merged: number;        // まとめたコマの数
   notReceipt: boolean;
 };
@@ -58,7 +59,7 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
         while (nextIdx < r.frames.length && !stopped) {
           const i = nextIdx++;
           try {
-            scans[i] = await previewScan(r.frames[i].file);
+            scans[i] = await previewScan(r.frames[i].scanFile);
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             if (/上限/.test(msg)) stopped = msg;
@@ -78,12 +79,17 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
           notReceipt: s?.doc_type === "not_receipt",
         };
       }), vendorKey);
-      const list: Found[] = groups.map((g) => ({
+      const list: Found[] = groups.map((g) => {
+        const read = g.members.flatMap((m) => (scans[m] ? [{ m, s: scans[m]!.result }] : []));
+        const bestPos = read.findIndex((x) => x.m === g.best);
+        return {
         frame: r.frames[g.best],
         prescan: scans[g.best] ?? undefined,
+        scan: read.length > 1 && bestPos >= 0 ? mergeScans(read.map((x) => x.s), bestPos) : scans[g.best]?.result,
         merged: g.members.length,
         notReceipt: scans[g.best]?.result.doc_type === "not_receipt",
-      }));
+        };
+      });
       setFound(list);
       setSelected(new Set(list.flatMap((f, i) => (f.notReceipt ? [] : [i]))));
     } catch (e) {
@@ -138,7 +144,7 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
           )}
           <div className="grid grid-cols-3 gap-2">
             {found.map((f, i) => {
-              const s = f.prescan?.result;
+              const s = f.scan;
               return (
                 <button key={f.frame.time} type="button" onClick={() => toggle(i)}
                   className={`relative overflow-hidden rounded border-2 text-left ${selected.has(i) ? "border-blue-700" : "border-transparent opacity-40"}`}>
@@ -156,7 +162,7 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
           <div className="mt-3 flex gap-2">
             <button className="btn-secondary flex-1" onClick={close}>やめる</button>
             <button className="btn-primary flex-[2]" disabled={selected.size === 0}
-              onClick={() => { onConfirm(found.filter((_, i) => selected.has(i)).map((f) => ({ file: f.frame.file, prescan: f.prescan }))); close(); }}>
+              onClick={() => { onConfirm(found.filter((_, i) => selected.has(i)).map((f) => ({ file: f.frame.file, prescan: f.prescan, merged: f.merged > 1 ? f.scan : undefined }))); close(); }}>
               この {selected.size} 枚を保存へ
             </button>
           </div>

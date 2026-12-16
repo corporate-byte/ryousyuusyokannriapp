@@ -34,7 +34,8 @@ export function valuesFromScan(scan: ScanResult | null, accounts: AccountOption[
   };
   return {
     kind: "expense",
-    txn_date: scan?.date ?? today(),
+    // 読み取れなかった日付を今日で埋めると間違いに気づきにくいので、空欄にして入力してもらう
+    txn_date: scan ? (scan.date ?? "") : today(),
     counterparty: scan?.vendor ?? "",
     total_amount: scan?.total?.toString() ?? "",
     amount_10: scan?.amount_10?.toString() ?? "",
@@ -119,6 +120,7 @@ export function TransactionForm({
   const total = toInt(v.total_amount) ?? 0;
 
   async function save() {
+    if (!v.txn_date) return setError("日付が読み取れませんでした。領収書を見て入力してください");
     setSaving(true);
     setError(null);
     const res = await fetch("/api/transactions", {

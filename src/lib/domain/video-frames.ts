@@ -77,10 +77,14 @@ export function paperBox(g: Gray): Box {
   const rows = new Array(h).fill(0), cols = new Array(w).fill(0);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[y * w + x] > th) { rows[y]++; cols[x]++; }
   // 明るい画素が一定以上ある行・列のうち、いちばん長く続く範囲
+  // （文字の行で一瞬途切れても、短い途切れは埋めてつなげる）
   const longestRun = (arr: number[], len: number, minCount: number): [number, number] => {
+    const on0 = arr.map((c) => c >= minCount);
+    const gap = Math.max(2, Math.round(arr.length * 0.08));
+    const filled = on0.map((v, i) => v || (on0.slice(Math.max(0, i - gap), i).some(Boolean) && on0.slice(i + 1, i + 1 + gap).some(Boolean)));
     let bs = 0, be = 0, s0 = -1;
     for (let i = 0; i <= arr.length; i++) {
-      const on = i < arr.length && arr[i] >= minCount;
+      const on = i < arr.length && filled[i];
       if (on && s0 < 0) s0 = i;
       if (!on && s0 >= 0) { if (i - s0 > be - bs) { bs = s0; be = i; } s0 = -1; }
     }
@@ -186,7 +190,9 @@ export type PickOptions = {
  *  4. 場面どうしがよく似ていれば（ぶれで区切れた・同じ領収書を映し直した）1枚にまとめる
  *     比べるときは各場面のシャープな上位数コマ同士で最も似ている組み合わせを使う
  */
-export function pickFrames(frames: FrameScore[], opts: PickOptions = {}): FrameScore[] {
+export type Picked = FrameScore & { alternates: number[] }; // alternates：同じ領収書の、次点のくっきりしたコマの時刻
+
+export function pickFrames(frames: FrameScore[], opts: PickOptions = {}): Picked[] {
   const { cutSimilarity = 0.8, cutAfterBlurSimilarity = 0.8, minBlurRun = 2, dupSimilarity = 0.9, minSceneFrames = 2, minContrast = 12, minSharpnessRatio = 0.35 } = opts;
   const usable = frames.filter((f) => f.contrast >= minContrast);
   if (usable.length === 0) return [];
@@ -231,7 +237,9 @@ export function pickFrames(frames: FrameScore[], opts: PickOptions = {}): FrameS
     }
     groups.push({ best: top[0], top });
   }
-  return groups.map((g) => g.best).sort((a, b) => a.time - b.time);
+  return groups
+    .map((g) => ({ ...g.best, alternates: g.top.filter((t) => t !== g.best).map((t) => t.time) }))
+    .sort((a, b) => a.time - b.time);
 }
 
 /** 動画の長さから、コマを取り出す時刻の一覧を作る（長い動画は間隔を広げる） */
@@ -263,9 +271,25 @@ export type ReadFrame = {
 };
 
 /**
- * 読み取った内容（日付・金額・支払先）が同じコマを1つにまとめる。
+ * 同じ動画の中のコマどうしが同じ領収書か（読み取りのゆらぎを許す版）。
+ * 動画のコマは文字がつぶれやすく、日付だけ読めないことが多いので
+ *  - 金額が同じ（必須）
+ *  - 支払先が同じ・片方を含む・片方が読めていない
+ *  - 日付が同じ・片方が読めていない
+ * ならば同じとみなす。日付が両方読めていて違えば別の領収書。
+ */
+export function sameReceiptInVideo(a: ScanKey, b: ScanKey, normalizeVendor: (s: string) => string): boolean {
+  if (a.total == null || b.total == null || a.total !== b.total) return false;
+  if (a.date && b.date && a.date !== b.date) return false;
+  const va = normalizeVendor(a.vendor ?? "").replace(/[()（）・\-ー－]/g, "");
+  const vb = normalizeVendor(b.vendor ?? "").replace(/[()（）・\-ー－]/g, "");
+  return !va || !vb || va === vb || va.includes(vb) || vb.includes(va);
+}
+
+/**
+ * 読み取った内容が同じコマを1つにまとめる。
  * 代表は、よく読めている（自信のない項目が少ない）→ シャープ の順で選ぶ。
- * 日付か金額が読めていないコマは、勝手にまとめず1枚として残す（読み漏れを防ぐ）。
+ * 金額が読めていないコマは、勝手にまとめず1枚として残す（読み漏れを防ぐ）。
  */
 export function groupByContent(frames: ReadFrame[], normalizeVendor: (s: string) => string): { best: number; members: number[] }[] {
   const groups: { best: number; members: number[] }[] = [];
@@ -273,11 +297,48 @@ export function groupByContent(frames: ReadFrame[], normalizeVendor: (s: string)
     frames[a].lowCount !== frames[b].lowCount ? frames[a].lowCount < frames[b].lowCount : frames[a].sharpness > frames[b].sharpness;
   frames.forEach((f, i) => {
     const g = f.key && !f.notReceipt
-      ? groups.find((g) => { const o = frames[g.best]; return o.key && !o.notReceipt && sameReceipt(o.key, f.key!, normalizeVendor); })
+      ? groups.find((g) => g.members.some((m) => { const o = frames[m]; return o.key && !o.notReceipt && sameReceiptInVideo(o.key, f.key!, normalizeVendor); }))
       : undefined;
     if (!g) { groups.push({ best: i, members: [i] }); return; }
     g.members.push(i);
     if (better(i, g.best)) g.best = i;
   });
   return groups;
+}
+
+/** まとめる対象の項目（読み取り結果のうち、コマごとに多数決で決めるもの） */
+export const MERGE_FIELDS = ["date", "vendor", "total", "amount_10", "amount_8", "invoice_number", "payment_method", "category"] as const;
+type MergeField = (typeof MERGE_FIELDS)[number];
+type Mergeable = { [K in MergeField]: unknown } & { low_confidence: string[] };
+
+/**
+ * 同じ領収書を写した複数コマの読み取り結果を1つにまとめる。
+ * 項目ごとに「自信あり」で読めたコマの値を多数決で採用し（同数なら代表コマ優先）、
+ * 自信ありの値が1つもなければ「読めた値」の多数決、それもなければ代表コマの値にする。
+ * どのコマでも自信ありで読めなかった項目は low_confidence に残す。
+ */
+export function mergeScans<T extends Mergeable>(scans: T[], bestIdx: number): T {
+  const best = scans[bestIdx];
+  const out = { ...best, low_confidence: [] as string[] } as T;
+  const vote = (vals: { v: unknown; i: number }[]) => {
+    const count = new Map<string, { v: unknown; n: number; hasBest: boolean }>();
+    for (const { v, i } of vals) {
+      const k = JSON.stringify(v);
+      const c = count.get(k) ?? { v, n: 0, hasBest: false };
+      c.n++;
+      if (i === bestIdx) c.hasBest = true;
+      count.set(k, c);
+    }
+    return [...count.values()].sort((a, b) => b.n - a.n || Number(b.hasBest) - Number(a.hasBest))[0]?.v;
+  };
+  for (const f of MERGE_FIELDS) {
+    const present = scans.map((s, i) => ({ v: s[f], i, low: s.low_confidence.includes(f) }))
+      .filter((x) => x.v != null && x.v !== "" && x.v !== "unknown");
+    const sure = present.filter((x) => !x.low);
+    if (sure.length) { (out as Record<string, unknown>)[f] = vote(sure); continue; }
+    // 自信ありで読めたコマがない項目は要確認
+    if (present.length) (out as Record<string, unknown>)[f] = vote(present);
+    out.low_confidence.push(f);
+  }
+  return out;
 }

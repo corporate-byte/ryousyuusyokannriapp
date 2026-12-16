@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contrast, groupByContent, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
+import { contrast, groupByContent, mergeScans, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
 import { vendorKey } from "./validate";
 
 // テスト用の「領収書」：乱数で作った横線の模様。seed が違えば別の領収書
@@ -129,8 +129,42 @@ describe("読み取った内容でまとめる", () => {
     expect(g[0].members).toEqual([0, 2, 3]);
     expect(g[0].best).toBe(2);
   });
-  it("日付・金額が読めていないもの、領収書でないものはまとめない", () => {
-    const g = groupByContent([f(null, null, null), f(null, null, null), f("2026-12-01", 1100, "A", 1, 0, true), f("2026-12-01", 1100, "A", 1, 0, true)], vendorKey);
+  it("金額が読めていないもの、領収書でないものはまとめない", () => {
+    const g = groupByContent([f(null, null, "A"), f(null, null, "A"), f("2026-12-01", 1100, "A", 1, 0, true), f("2026-12-01", 1100, "A", 1, 0, true)], vendorKey);
     expect(g).toHaveLength(4);
+  });
+  it("実際の読み取りのゆらぎ：日付が読めない・表記ゆれ・年の読み違いでもまとめる", () => {
+    const g = groupByContent([
+      f(null, 220, "ダイソー"), f(null, 220, "DAISO（ダイソー）"), f(null, 220, "ダイソー"),
+      f(null, 1150, "セブン-イレブン"), f("2025-12-16", 1150, "セブン-イレブン"),
+      f("2026-12-04", 1196, "セブン-イレブン 伏見大手筋店"), f("2026-12-04", 1196, "セブン-イレブン"),
+    ], vendorKey);
+    expect(g.map((x) => x.members)).toEqual([[0, 1, 2], [3, 4], [5, 6]]);
+  });
+  it("日付が両方読めていて違えば別の領収書", () => {
+    expect(groupByContent([f("2026-12-01", 500, "A"), f("2026-12-02", 500, "A")], vendorKey)).toHaveLength(2);
+  });
+});
+
+describe("複数コマの読み取り結果をまとめる", () => {
+  const scan = (o: Partial<Record<string, unknown>>, low: string[] = []) => ({
+    date: null, vendor: null, total: null, amount_10: null, amount_8: null, invoice_number: null,
+    payment_method: "unknown", category: "雑費", ...o, low_confidence: low,
+  });
+  it("自信ありで読めた値を多数決で採用し、読めなかった項目だけ要確認に残す", () => {
+    const m = mergeScans([
+      scan({ date: "2025-12-16", total: 1150, vendor: "セブン-イレブン" }, ["date"]),
+      scan({ date: "2026-12-04", total: 1150, vendor: "セブン-イレブン", invoice_number: "T1234567890123" }),
+      scan({ date: null, total: 1150, vendor: "セブン" }, ["date", "vendor"]),
+    ], 0);
+    expect(m.date).toBe("2026-12-04");
+    expect(m.vendor).toBe("セブン-イレブン");
+    expect(m.invoice_number).toBe("T1234567890123");
+    expect(m.low_confidence).not.toContain("date");
+  });
+  it("どのコマも読めなかった項目は空のまま要確認", () => {
+    const m = mergeScans([scan({ total: 220 }, ["date"]), scan({ total: 220 }, ["date"])], 1);
+    expect(m.date).toBeNull();
+    expect(m.low_confidence).toContain("date");
   });
 });

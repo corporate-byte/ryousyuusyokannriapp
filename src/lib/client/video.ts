@@ -1,7 +1,8 @@
 "use client";
-import { contrast, pickFrames, sampleTimes, sharpness, thumbnail, toGray, type FrameScore } from "@/lib/domain/video-frames";
+import { contrast, paperBox, pickFrames, sampleTimes, sharpness, thumbnail, toGray, type FrameScore } from "@/lib/domain/video-frames";
 
-export type ExtractedFrame = { time: number; file: File; previewUrl: string; width: number; height: number; sharpness: number };
+// file：ドライブに残す原本（コマ全体）／ scanFile：読み取り用に領収書の部分だけ切り出したもの
+export type ExtractedFrame = { time: number; file: File; scanFile: File; previewUrl: string; width: number; height: number; sharpness: number };
 
 const MAX_PICKS = 30;
 const ANALYZE_WIDTH = 160;
@@ -63,25 +64,55 @@ export async function extractReceiptFrames(
     // 2) 領収書ごとにいちばんシャープなコマを選ぶ
     const picked = pickFrames(scores).slice(0, MAX_PICKS);
 
-    // 3) 選んだコマだけ、元の解像度で画像にする
+    // 3) 選んだコマ（と次点のコマ）を元の解像度で見比べ、いちばん文字がくっきりしたものを使う。
+    //    領収書の部分だけ切り出して保存・読み取りする（背景を減らすと文字が大きく写り、読み取りが正確になる）
     const full = document.createElement("canvas");
     full.width = vw;
     full.height = vh;
-    const fctx = full.getContext("2d")!;
+    const fctx = full.getContext("2d", { willReadFrequently: true })!;
+    const probe = document.createElement("canvas");
+    const pctx = probe.getContext("2d", { willReadFrequently: true })!;
     const frames: ExtractedFrame[] = [];
     for (let i = 0; i < picked.length; i++) {
       const p = picked[i];
-      await seek(video, p.time);
+      let best: { time: number; score: number; box: { x: number; y: number; w: number; h: number } } | null = null;
+      for (const t of [p.time, ...p.alternates]) {
+        await seek(video, t);
+        fctx.drawImage(video, 0, 0, vw, vh);
+        // 紙の範囲（縮小画像で求めて元の大きさに戻す。少し余白をつける）
+        sctx.drawImage(full, 0, 0, aw, ah);
+        const b = paperBox(toGray(sctx.getImageData(0, 0, aw, ah).data, aw, ah));
+        const sx = vw / aw, sy = vh / ah, mx = (b.x1 - b.x0) * 0.06, my = (b.y1 - b.y0) * 0.04;
+        const x = Math.max(0, Math.floor((b.x0 - mx) * sx)), y = Math.max(0, Math.floor((b.y0 - my) * sy));
+        const box = { x, y, w: Math.min(vw, Math.ceil((b.x1 + mx) * sx)) - x, h: Math.min(vh, Math.ceil((b.y1 + my) * sy)) - y };
+        // 紙の部分を幅640pxで見たときのシャープさで比べる
+        const pw = Math.min(640, box.w), ph = Math.max(1, Math.round((box.h / box.w) * pw));
+        probe.width = pw;
+        probe.height = ph;
+        pctx.drawImage(full, box.x, box.y, box.w, box.h, 0, 0, pw, ph);
+        const score = sharpness(toGray(pctx.getImageData(0, 0, pw, ph).data, pw, ph));
+        if (!best || score > best.score) best = { time: t, score, box };
+      }
+      const { time, box } = best!;
+      await seek(video, time);
       fctx.drawImage(video, 0, 0, vw, vh);
-      const blob: Blob = await new Promise((res, rej) => full.toBlob((b) => (b ? res(b) : rej(new Error("画像の作成に失敗しました"))), "image/jpeg", 0.92));
-      const name = `video_${file.name.replace(/\.[^.]+$/, "")}_${p.time.toFixed(2)}s.jpg`;
+      const toJpeg = (c: HTMLCanvasElement): Promise<Blob> =>
+        new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("画像の作成に失敗しました"))), "image/jpeg", 0.95));
+      const fullBlob = await toJpeg(full);
+      const out = document.createElement("canvas");
+      out.width = box.w;
+      out.height = box.h;
+      out.getContext("2d")!.drawImage(full, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
+      const cropBlob = await toJpeg(out);
+      const name = `video_${file.name.replace(/\.[^.]+$/, "")}_${time.toFixed(2)}s.jpg`;
       frames.push({
-        time: p.time,
-        file: new File([blob], name, { type: "image/jpeg", lastModified: Date.now() }),
-        previewUrl: URL.createObjectURL(blob),
+        time,
+        file: new File([fullBlob], name, { type: "image/jpeg", lastModified: Date.now() }),
+        scanFile: new File([cropBlob], `crop_${name}`, { type: "image/jpeg", lastModified: Date.now() }),
+        previewUrl: URL.createObjectURL(cropBlob),
         width: vw,
         height: vh,
-        sharpness: p.sharpness,
+        sharpness: best!.score,
       });
       onProgress?.(0.85 + ((i + 1) / Math.max(1, picked.length)) * 0.15);
     }
