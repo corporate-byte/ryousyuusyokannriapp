@@ -13,7 +13,13 @@ export async function GET(request: NextRequest) {
 
   // Googleドライブを触るためのリフレッシュトークンを暗号化して保存（ブラウザには残さない）
   const refresh = data.session.provider_refresh_token;
-  if (refresh) await saveRefreshToken(data.session.user.id, refresh);
+  if (!refresh) return NextResponse.redirect(new URL("/login?error=no_refresh", url.origin));
+  try {
+    await saveRefreshToken(data.session.user.id, refresh);
+  } catch (e) {
+    console.error("saveRefreshToken failed", e);
+    return NextResponse.redirect(new URL("/login?error=token_save", url.origin));
+  }
 
   const { data: profile } = await supabase.from("profiles").select("onboarded_at").eq("user_id", data.session.user.id).maybeSingle();
   return NextResponse.redirect(new URL(profile?.onboarded_at ? "/" : "/onboarding", url.origin));
