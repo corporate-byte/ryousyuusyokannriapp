@@ -22,6 +22,7 @@ const yen = (n: number | null | undefined) => (n == null ? "金額？" : `¥${n.
 //  2. 選んだコマの内容を読み取り、日付・金額・支払先が同じものは1枚にまとめる（保存はまだしない）
 export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) => void }) {
   const input = useRef<HTMLInputElement>(null);
+  const library = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [found, setFound] = useState<Found[] | null>(null);
@@ -114,10 +115,16 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
     <div className="flex flex-col gap-2">
       <input ref={input} type="file" accept="video/*" capture="environment" hidden
         onChange={(e) => { void handle(e.target.files?.[0]); e.target.value = ""; }} />
+      {/* 撮影済みの動画（写真アプリ・ファイル）から選ぶ */}
+      <input ref={library} type="file" accept="video/*" hidden
+        onChange={(e) => { void handle(e.target.files?.[0]); e.target.value = ""; }} />
 
       {!found && status === null && (
         <>
-          <button className="btn-secondary" onClick={() => input.current?.click()}>🎥 動画でまとめて撮る</button>
+          <div className="flex gap-2">
+            <button className="btn-secondary flex-[3]" onClick={() => input.current?.click()}>🎥 動画でまとめて撮る</button>
+            <button className="btn-secondary flex-[2]" onClick={() => library.current?.click()}>撮った動画を選ぶ</button>
+          </div>
           <p className="hint text-center">レシートを並べて、1枚ずつ2秒ほど止めながら映してください</p>
         </>
       )}
