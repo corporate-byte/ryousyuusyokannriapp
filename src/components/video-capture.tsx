@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { extractReceiptFrames, type ExtractedFrame } from "@/lib/client/video";
 import { LiveScan } from "./live-scan";
+import { unlockShutter } from "@/lib/client/shutter";
 import { previewScan, type Prescan, type ScanResult } from "@/lib/client/upload";
 import { groupByContent, mergeScans } from "@/lib/domain/video-frames";
 import { vendorKey } from "@/lib/domain/validate";
@@ -143,7 +144,7 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
       {!found && status === null && (
         <>
           <div className="flex gap-2">
-            <button className="btn-secondary flex-[3]" onClick={() => setLive(true)}>📸 かざして連続で撮る</button>
+            <button className="btn-secondary flex-[3]" onClick={() => { unlockShutter(); setLive(true); }}>📸 かざして連続で撮る</button>
             <button className="btn-secondary flex-[2]" onClick={() => library.current?.click()}>撮った動画から</button>
           </div>
           <p className="hint text-center">レシートを1枚ずつかざして止めるだけで、自動で撮ります</p>

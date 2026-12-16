@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contrast, createLiveTrigger, groupByContent, mergeScans, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
+import { contrast, createLiveTrigger, groupByContent, looksLikeReceipt, mergeScans, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
 import { vendorKey } from "./validate";
 
 // テスト用の「領収書」：乱数で作った横線の模様。seed が違えば別の領収書
@@ -195,5 +195,31 @@ describe("カメラで連続撮影：撮るタイミング", () => {
     let n = 0;
     for (let i = 0; i < 10; i++) if (t.feed(frame(0, blur(receipt(1), 6))) === "capture") n++;
     expect(n).toBe(0);
+  });
+});
+
+describe("領収書らしいものが写っているか", () => {
+  const noise = (seed: number, w = 120, h = 160): Gray => {
+    let s = seed;
+    const data = new Uint8ClampedArray(w * h).map(() => ((s = (s * 9301 + 49297) % 233280) / 233280) * 255);
+    return { width: w, height: h, data };
+  };
+  const wood = (w = 120, h = 160): Gray => {
+    const data = new Uint8ClampedArray(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = 110 + 25 * Math.sin(x / 3 + Math.sin(y / 20) * 2);
+    return { width: w, height: h, data };
+  };
+  it("レシートは true", () => {
+    expect(looksLikeReceipt(receipt(1))).toBe(true);
+    expect(looksLikeReceipt(receipt(2, 120, 160, 5, -4))).toBe(true);
+  });
+  it("真っ白・机の木目・ざらざらした模様・何もない白い紙は false", () => {
+    expect(looksLikeReceipt({ width: 120, height: 160, data: new Uint8ClampedArray(120 * 160).fill(230) })).toBe(false);
+    expect(looksLikeReceipt(wood())).toBe(false);
+    expect(looksLikeReceipt(noise(3))).toBe(false);
+    const blank = receipt(1);
+    const d = new Uint8ClampedArray(blank.data);
+    for (let i = 0; i < d.length; i++) if (d[i] < 30) d[i] = 240;
+    expect(looksLikeReceipt({ ...blank, data: d })).toBe(false);
   });
 });

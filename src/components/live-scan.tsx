@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { frameFiles, measureFrame, type Box, type ExtractedFrame } from "@/lib/client/video";
-import { contrast, createLiveTrigger, sharpness, thumbnail, toGray } from "@/lib/domain/video-frames";
+import { contrast, createLiveTrigger, looksLikeReceipt, sharpness, thumbnail, toGray } from "@/lib/domain/video-frames";
+import { playShutter } from "@/lib/client/shutter";
 
 const ANALYZE_WIDTH = 160;
 const TICK_MS = 150;
@@ -18,6 +19,8 @@ export function LiveScan({ onDone, onCancel }: { onDone: (frames: ExtractedFrame
   const [count, setCount] = useState(0);
   const [progress, setProgress] = useState(0);
   const [flash, setFlash] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [seeing, setSeeing] = useState<"none" | "receipt" | "moving" | "taken">("none");
   const [error, setError] = useState<string | null>(null);
   const [res, setRes] = useState<string>("");
 
@@ -63,10 +66,11 @@ export function LiveScan({ onDone, onCancel }: { onDone: (frames: ExtractedFrame
         small.height = ah;
         sctx.drawImage(v, 0, 0, aw, ah);
         const g = toGray(sctx.getImageData(0, 0, aw, ah).data, aw, ah);
-        const f = { sharpness: sharpness(g), contrast: contrast(g), thumb: thumbnail(g) };
+        const f = { sharpness: sharpness(g), contrast: contrast(g), thumb: thumbnail(g), receipt: looksLikeReceipt(g) };
         lastThumb.current = f.thumb;
         if (trigger.current.feed(f) === "capture") void capture();
         setProgress(trigger.current.progress());
+        setSeeing(!trigger.current.isArmed() ? "taken" : !f.receipt ? "none" : trigger.current.progress() > 0 ? "receipt" : "moving");
       }
       timer = setTimeout(loop, TICK_MS);
     }
@@ -94,10 +98,14 @@ export function LiveScan({ onDone, onCancel }: { onDone: (frames: ExtractedFrame
         const m = measureFrame(c);
         if (!best || m.score > best.score) best = { canvas: c, ...m };
       }
-      setFlash(true);
-      setTimeout(() => setFlash(false), 150);
-      navigator.vibrate?.(40);
       const n = framesRef.current.length + 1;
+      // 撮れたことが分かるように：音・白く光る・振動・大きく表示
+      playShutter();
+      setFlash(true);
+      setTimeout(() => setFlash(false), 180);
+      navigator.vibrate?.(60);
+      setToast(`✓ ${n}枚目を撮りました`);
+      setTimeout(() => setToast(null), 1400);
       const stamp = new Date().toLocaleTimeString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(/:/g, "");
       framesRef.current.push(await frameFiles(best!.canvas, best!.box, `scan_${stamp}_${n}.jpg`, n, best!.score));
       setCount(framesRef.current.length);
@@ -108,6 +116,7 @@ export function LiveScan({ onDone, onCancel }: { onDone: (frames: ExtractedFrame
 
   function manual() {
     if (lastThumb.current) trigger.current.markTaken(lastThumb.current);
+    setSeeing("taken");
     void capture();
   }
 
@@ -136,9 +145,21 @@ export function LiveScan({ onDone, onCancel }: { onDone: (frames: ExtractedFrame
       <div className="relative flex-1 overflow-hidden">
         {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
         <video ref={videoRef} playsInline muted className="h-full w-full object-cover" />
-        {flash && <div className="absolute inset-0 bg-white/70" />}
+        {flash && <div className="absolute inset-0 bg-white/80" />}
+        {toast && (
+          <div className="absolute inset-x-0 top-1/3 flex justify-center">
+            <span className="rounded-2xl bg-green-600/95 px-6 py-4 text-xl font-bold shadow-lg">{toast}</span>
+          </div>
+        )}
+        {!toast && !error && (
+          <div className="absolute inset-x-0 top-6 flex justify-center">
+            <span className={`rounded-full px-4 py-1.5 text-sm font-bold ${seeing === "receipt" ? "bg-green-600/90" : seeing === "taken" ? "bg-blue-600/90" : "bg-black/60"}`}>
+              {seeing === "receipt" ? "そのまま止めて…" : seeing === "taken" ? "撮影済み・次のレシートに替えてください" : seeing === "moving" ? "レシートを止めてください" : "レシートを画面いっぱいに映してください"}
+            </span>
+          </div>
+        )}
         {/* 撮るまでの進み具合 */}
-        <div className="absolute inset-x-6 top-3 h-1.5 overflow-hidden rounded bg-white/30">
+        <div className="absolute inset-x-6 top-2 h-2 overflow-hidden rounded bg-white/30">
           <div className="h-full bg-green-400 transition-[width] duration-150" style={{ width: `${progress * 100}%` }} />
         </div>
         {error && <p className="absolute inset-x-4 top-12 rounded bg-red-600/90 p-3 text-sm">{error}</p>}
@@ -150,8 +171,7 @@ export function LiveScan({ onDone, onCancel }: { onDone: (frames: ExtractedFrame
 
       <div className="flex flex-col items-center gap-2 px-4 pb-[max(env(safe-area-inset-bottom),16px)] pt-3">
         <p className="text-center text-xs text-white/80">
-          レシートを1枚ずつ画面いっぱいに映して止めてください。緑の線がいっぱいになると自動で撮ります。<br />
-          撮れたら次のレシートに替えてください。{res && <span className="text-white/50">（{res}）</span>}
+          レシートだけを自動で撮ります。うまく撮れないときは下の丸ボタンで撮れます。{res && <span className="text-white/50">（{res}）</span>}
         </p>
         <button aria-label="手動で撮る" onClick={manual}
           className="h-16 w-16 rounded-full border-4 border-white bg-white/20 active:bg-white/60" />

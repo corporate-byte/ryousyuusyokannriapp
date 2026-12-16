@@ -365,14 +365,14 @@ export function createLiveTrigger(opts: LiveOptions = {}) {
   const taken: Thumb[] = [];
   return {
     /** 1コマ渡す。撮るべきなら "capture" */
-    feed(f: { sharpness: number; contrast: number; thumb: Thumb }): "capture" | null {
+    feed(f: { sharpness: number; contrast: number; thumb: Thumb; receipt?: boolean }): "capture" | null {
       const sim = prev ? similarity(prev, f.thumb, 2) : 0;
       prev = f.thumb;
       if (!armed) {
         if (last && similarity(last, f.thumb, 3) < changeSimilarity) { armed = true; stable = 0; }
         return null;
       }
-      stable = sim >= stillSimilarity && f.sharpness >= minSharpness && f.contrast >= minContrast ? stable + 1 : 0;
+      stable = sim >= stillSimilarity && f.sharpness >= minSharpness && f.contrast >= minContrast && f.receipt !== false ? stable + 1 : 0;
       if (stable < stableFrames) return null;
       armed = false;
       last = f.thumb;
@@ -386,4 +386,36 @@ export function createLiveTrigger(opts: LiveOptions = {}) {
     progress() { return armed ? Math.min(1, stable / stableFrames) : 0; },
     isArmed() { return armed; },
   };
+}
+
+/**
+ * 領収書らしいものが写っているか（連続撮影で、机や手などを撮らないため）。
+ *  - 白い紙が画面の一定以上を占めている（紙の範囲の大半が明るい）
+ *  - 紙の上に文字がある（暗い点がほどよい量あり、文字の行のように行ごとに濃淡がある）
+ */
+export function looksLikeReceipt(g: Gray): boolean {
+  const b = paperBox(g);
+  const w = b.x1 - b.x0, h = b.y1 - b.y0;
+  if (w * h < g.width * g.height * 0.15) return false;
+  // 紙の範囲の明るさの分布
+  const vals: number[] = [];
+  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) vals.push(g.data[y * g.width + x]);
+  vals.sort((p, q) => p - q);
+  const paper = vals[Math.floor(vals.length * 0.8)]; // 紙の明るさ（明るい方から2割の位置）
+  if (paper < 130) return false;
+  const darkTh = paper - 70;
+  let dark = 0;
+  const rows: number[] = [];
+  for (let y = b.y0; y < b.y1; y++) {
+    let r = 0;
+    for (let x = b.x0; x < b.x1; x++) if (g.data[y * g.width + x] < darkTh) r++;
+    rows.push(r);
+    dark += r;
+  }
+  const darkRatio = dark / vals.length;
+  if (darkRatio < 0.015 || darkRatio > 0.4) return false;
+  // 行ごとの濃淡のばらつき（文字の行と行間が交互にある）
+  const mean = dark / rows.length;
+  const sd = Math.sqrt(rows.reduce((a, r) => a + (r - mean) ** 2, 0) / rows.length);
+  return sd / (mean || 1) >= 0.35;
 }
