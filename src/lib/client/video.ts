@@ -1,5 +1,5 @@
 "use client";
-import { contrast, dHash, pickFrames, sampleTimes, sharpness, toGray, type FrameScore } from "@/lib/domain/video-frames";
+import { contrast, pickFrames, sampleTimes, sharpness, thumbnail, toGray, type FrameScore } from "@/lib/domain/video-frames";
 
 export type ExtractedFrame = { time: number; file: File; previewUrl: string; width: number; height: number; sharpness: number };
 
@@ -56,7 +56,7 @@ export async function extractReceiptFrames(
       await seek(video, times[i]);
       sctx.drawImage(video, 0, 0, aw, ah);
       const g = toGray(sctx.getImageData(0, 0, aw, ah).data, aw, ah);
-      scores.push({ time: times[i], sharpness: sharpness(g), contrast: contrast(g), hash: dHash(g) });
+      scores.push({ time: times[i], sharpness: sharpness(g), contrast: contrast(g), thumb: thumbnail(g) });
       onProgress?.((i + 1) / times.length * 0.85);
     }
 

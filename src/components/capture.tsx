@@ -4,8 +4,12 @@ import { useRouter } from "next/navigation";
 import { captureReceipt, type Captured, type ReceiptSource } from "@/lib/client/upload";
 import { TransactionForm, valuesFromScan, type AccountOption } from "./transaction-form";
 import { VideoCapture } from "./video-capture";
+import { sameReceipt, type ScanKey } from "@/lib/domain/video-frames";
+import { vendorKey } from "@/lib/domain/validate";
 
-type Item = { file: File; source: ReceiptSource; state: "waiting" | "working" | "ready" | "error"; step?: string; result?: Captured; error?: string };
+type Item = { file: File; source: ReceiptSource; batch: string; state: "waiting" | "working" | "ready" | "error"; step?: string; result?: Captured; error?: string };
+
+const keyOf = (c?: Captured): ScanKey | null => (c?.scan ? { date: c.scan.date, total: c.scan.total, vendor: c.scan.vendor } : null);
 
 // 片手で：①「撮る」→ ②カメラで撮影 → ③「保存」
 export function Capture({ accounts }: { accounts: AccountOption[] }) {
@@ -13,11 +17,22 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
   const [queue, setQueue] = useState<Item[]>([]);
+  // 同じまとまり（動画1本・まとめて選んだ写真）の中で、すでに扱った領収書の内容
+  const [seen, setSeen] = useState<{ batch: string; key: ScanKey; receiptId: string }[]>([]);
+  const [skipping, setSkipping] = useState(false);
   const current = queue[0];
+  const dupInBatch = (() => {
+    const k = keyOf(current?.result);
+    if (!current || current.state !== "ready" || !k) return false;
+    // 先に扱ったものとだけ比べる（後から出てきた方を重複とする）
+    const others = seen.filter((x) => x.batch === current.batch);
+    return others.some((o) => o.receiptId !== current.result!.receiptId && sameReceipt(o.key, k, vendorKey));
+  })();
 
   function add(files: FileList | File[] | null, source: ReceiptSource) {
     if (!files?.length) return;
-    const items: Item[] = [...files].map((f) => ({ file: f, source: f.type === "application/pdf" ? "pdf" : source, state: "waiting" }));
+    const batch = crypto.randomUUID();
+    const items: Item[] = [...files].map((f) => ({ file: f, source: f.type === "application/pdf" ? "pdf" : source, batch, state: "waiting" }));
     setQueue((q) => [...q, ...items]);
     // 並べた順に表示しつつ、読み取りは裏で進める
     items.forEach((it) => void run(it));
@@ -34,7 +49,21 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
     }
   }
 
-  const next = () => { setQueue((q) => q.slice(1)); router.refresh(); };
+  const next = () => {
+    const k = keyOf(current?.result);
+    if (current?.result && k) setSeen((s) => [...s, { batch: current.batch, key: k, receiptId: current.result!.receiptId }]);
+    setQueue((q) => q.slice(1));
+    router.refresh();
+  };
+
+  // 同じ領収書を2回読んだものを飛ばす（ドライブの画像と履歴は残し、確認待ちからは外す）
+  async function skipDuplicate() {
+    if (!current?.result) return;
+    setSkipping(true);
+    await fetch(`/api/receipts/${current.result.receiptId}`, { method: "DELETE" }).catch(() => null);
+    setSkipping(false);
+    setQueue((q) => q.slice(1));
+  }
 
   return (
     <section className="flex flex-col gap-3">
@@ -72,6 +101,13 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
                 <img src={current.result.previewUrl} alt="領収書" className="mb-3 max-h-48 w-full rounded object-contain" />
               )}
               {current.result.scanError && <p className="mb-2 rounded bg-amber-50 p-2 text-sm">{current.result.scanError}</p>}
+              {dupInBatch && (
+                <div className="mb-3 rounded-lg bg-orange-100 p-3 text-sm text-orange-900">
+                  <p className="mb-2 font-bold">今回まとめて読んだ中に、日付・金額・支払先が同じ領収書があります。同じ領収書を2回読んだかもしれません。</p>
+                  <button className="btn-primary w-full" disabled={skipping} onClick={skipDuplicate}>{skipping ? "飛ばしています…" : "重複なので飛ばす"}</button>
+                  <p className="mt-1 text-xs">別の領収書なら、そのまま下で保存してください。</p>
+                </div>
+              )}
               <TransactionForm
                 key={current.result.receiptId}
                 accounts={accounts}

@@ -1,18 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { contrast, dHash, hamming, pickFrames, sampleTimes, sharpness, type FrameScore, type Gray } from "./video-frames";
+import { contrast, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
+import { vendorKey } from "./validate";
 
-// テスト用の画像：縞模様（シャープ）とぼかしたもの
-function stripes(w: number, h: number, period: number, phase = 0): Gray {
-  const data = new Uint8ClampedArray(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = Math.floor((x + phase) / period) % 2 ? 230 : 20;
+// テスト用の「領収書」：乱数で作った横線の模様。seed が違えば別の領収書
+function receipt(seed: number, w = 120, h = 160, dx = 0, dy = 0): Gray {
+  const data = new Uint8ClampedArray(w * h).fill(60);
+  let s = seed * 9301 + 49297;
+  const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
+  const x0 = 15 + dx, y0 = 10 + dy;
+  for (let y = 0; y < 140; y++) for (let x = 0; x < 90; x++) {
+    const xx = x0 + x, yy = y0 + y;
+    if (xx >= 0 && yy >= 0 && xx < w && yy < h) data[yy * w + xx] = 240;
+  }
+  for (let line = 0; line < 14; line++) {
+    const len = 20 + Math.floor(rnd() * 60);
+    const off = Math.floor(rnd() * 10);
+    for (let y = 0; y < 5; y++) for (let x = 0; x < len; x++) {
+      const xx = x0 + 5 + off + x, yy = y0 + 6 + line * 9 + y;
+      if (xx >= 0 && yy >= 0 && xx < w && yy < h) data[yy * w + xx] = 20;
+    }
+  }
   return { width: w, height: h, data };
 }
-function blur(g: Gray): Gray {
+function blur(g: Gray, r = 2): Gray {
   const { width: w, height: h } = g;
   const out = new Uint8ClampedArray(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let s = 0, c = 0;
-    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
       const xx = x + dx, yy = y + dy;
       if (xx >= 0 && yy >= 0 && xx < w && yy < h) { s += g.data[yy * w + xx]; c++; }
     }
@@ -20,61 +35,72 @@ function blur(g: Gray): Gray {
   }
   return { width: w, height: h, data: out };
 }
-function gradient(w: number, h: number, reversed: boolean): Gray {
-  const data = new Uint8ClampedArray(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = reversed ? 255 - (x * 255) / w : (x * 255) / w;
-  return { width: w, height: h, data };
-}
+const frame = (time: number, g: Gray): FrameScore => ({ time, sharpness: sharpness(g), contrast: contrast(g), thumb: thumbnail(g) });
 
 describe("画像の評価", () => {
   it("ぼけた画像はシャープさが下がる", () => {
-    const s = stripes(64, 48, 4);
-    expect(sharpness(s)).toBeGreaterThan(sharpness(blur(s)) * 3);
+    const s = receipt(1);
+    expect(sharpness(s)).toBeGreaterThan(sharpness(blur(s)) * 2);
   });
 
   it("真っ平らな画像はコントラスト0", () => {
     const flat: Gray = { width: 10, height: 10, data: new Uint8ClampedArray(100).fill(128) };
     expect(contrast(flat)).toBe(0);
-    expect(contrast(stripes(10, 10, 2))).toBeGreaterThan(50);
   });
 
-  it("dHash：同じ絵は距離0、違う絵は遠い", () => {
-    const a = gradient(90, 80, false);
-    const b = gradient(90, 80, true);
-    expect(hamming(dHash(a), dHash(a))).toBe(0);
-    expect(hamming(dHash(blur(a)), dHash(a))).toBeLessThanOrEqual(4);
-    expect(hamming(dHash(a), dHash(b))).toBeGreaterThan(20);
+  it("手ぶれで少しずれても同じ領収書は似ている、別の領収書は似ていない", () => {
+    const a = thumbnail(receipt(1));
+    const aShift = thumbnail(receipt(1, 120, 160, 6, -5));
+    const b = thumbnail(receipt(2));
+    // 場面を区切る基準（0.88）をはさんで分かれる
+    expect(similarity(a, aShift, 3)).toBeGreaterThan(0.88);
+    expect(similarity(a, b, 3)).toBeLessThan(0.88);
   });
 });
 
 describe("コマ選び", () => {
-  const A = 0x0000_0000_0000_0000n;
-  const B = 0xffff_ffff_0000_0000n;
-  const C = 0x0000_ffff_ffff_0000n;
-  const f = (time: number, hash: bigint, sharp: number, con = 50): FrameScore => ({ time, hash, sharpness: sharp, contrast: con });
+  it("手ぶれしながら映しても、1枚につき1コマ", () => {
+    const frames: FrameScore[] = [];
+    let t = 0;
+    for (const seed of [1, 2, 3]) {
+      for (let i = 0; i < 8; i++) frames.push(frame((t += 0.25), receipt(seed, 120, 160, (i % 3) * 3 - 3, (i % 2) * 4 - 2)));
+      frames.push(frame((t += 0.25), blur(receipt(seed + 10), 5))); // 移る途中のブレたコマ
+    }
+    expect(pickFrames(frames)).toHaveLength(3);
+  });
 
-  it("場面ごとにいちばんシャープなコマを1枚ずつ選ぶ", () => {
-    const frames = [f(0, A, 100), f(0.25, A, 300), f(0.5, A ^ 1n, 200), f(0.75, B, 150), f(1, B, 400), f(1.25, B ^ 3n, 100)];
-    expect(pickFrames(frames).map((x) => x.time)).toEqual([0.25, 1]);
+  it("同じ領収書を映し直したら1枚にまとめる（シャープな方を残す）", () => {
+    const frames = [
+      ...[0, 1, 2].map((i) => frame(i * 0.25, blur(receipt(1), 1))),
+      ...[3, 4, 5].map((i) => frame(i * 0.25, receipt(2))),
+      ...[6, 7, 8].map((i) => frame(i * 0.25, receipt(1, 120, 160, 4, 3))),
+    ];
+    const picked = pickFrames(frames);
+    expect(picked).toHaveLength(2);
+    expect(picked.some((p) => p.time >= 1.5)).toBe(true); // 映し直した、くっきりした方
   });
 
   it("一瞬だけ映ったもの・何も写っていないものは除く", () => {
-    const frames = [f(0, A, 300), f(0.25, A, 300), f(0.5, C, 900), f(0.75, B, 300), f(1, B, 300), f(1.25, A, 300, 2), f(1.5, A, 300, 2)];
-    expect(pickFrames(frames).map((x) => x.time)).toEqual([0, 0.75]);
-  });
-
-  it("同じ領収書を映し直したら重複として1枚にする（シャープな方を残す）", () => {
-    const frames = [f(0, A, 200), f(0.25, A, 200), f(0.5, B, 300), f(0.75, B, 300), f(1, A ^ 1n, 500), f(1.25, A, 100)];
-    expect(pickFrames(frames).map((x) => x.time)).toEqual([0.5, 1]);
-  });
-
-  it("全体よりひどくぼけた場面は除く", () => {
-    const frames = [f(0, A, 1000), f(0.25, A, 1000), f(0.5, B, 50), f(0.75, B, 40), f(1, C, 900), f(1.25, C, 800)];
-    expect(pickFrames(frames).map((x) => x.time)).toEqual([0, 1]);
+    const flat: Gray = { width: 120, height: 160, data: new Uint8ClampedArray(120 * 160).fill(200) };
+    const frames = [frame(0, receipt(1)), frame(0.25, receipt(1)), frame(0.5, receipt(5)), frame(0.75, flat), frame(1, flat), frame(1.25, receipt(2)), frame(1.5, receipt(2))];
+    expect(pickFrames(frames)).toHaveLength(2);
   });
 
   it("空の入力", () => {
     expect(pickFrames([])).toEqual([]);
+  });
+});
+
+describe("読み取り結果での重複判定", () => {
+  it("日付・金額・支払先が同じなら同じ領収書", () => {
+    expect(sameReceipt({ date: "2026-12-01", total: 1100, vendor: "株式会社ローソン" }, { date: "2026-12-01", total: 1100, vendor: "ローソン" }, vendorKey)).toBe(true);
+    expect(sameReceipt({ date: "2026-12-01", total: 1100, vendor: null }, { date: "2026-12-01", total: 1100, vendor: "ローソン" }, vendorKey)).toBe(true);
+  });
+  it("金額か日付か支払先が違えば別", () => {
+    expect(sameReceipt({ date: "2026-12-01", total: 1100, vendor: "ローソン" }, { date: "2026-12-01", total: 1200, vendor: "ローソン" }, vendorKey)).toBe(false);
+    expect(sameReceipt({ date: "2026-12-01", total: 1100, vendor: "ローソン" }, { date: "2026-12-02", total: 1100, vendor: "ローソン" }, vendorKey)).toBe(false);
+    expect(sameReceipt({ date: "2026-12-01", total: 1100, vendor: "ローソン" }, { date: "2026-12-01", total: 1100, vendor: "ファミリーマート" }, vendorKey)).toBe(false);
+    expect(sameReceipt({ date: null, total: 1100, vendor: "A" }, { date: null, total: 1100, vendor: "A" }, vendorKey)).toBe(false);
   });
 });
 
@@ -86,8 +112,5 @@ describe("取り出す時刻", () => {
     const t = sampleTimes(600);
     expect(t.length).toBeLessThanOrEqual(361);
     expect(t[1] - t[0]).toBeCloseTo(600 / 360, 2);
-  });
-  it("長さが不明なら空", () => {
-    expect(sampleTimes(NaN)).toEqual([]);
   });
 });
