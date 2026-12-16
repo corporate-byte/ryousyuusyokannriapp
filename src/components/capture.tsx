@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { captureReceipt, type Captured, type ReceiptSource } from "@/lib/client/upload";
 import { TransactionForm, valuesFromScan, type AccountOption } from "./transaction-form";
+import { VideoCapture } from "./video-capture";
 
 type Item = { file: File; source: ReceiptSource; state: "waiting" | "working" | "ready" | "error"; step?: string; result?: Captured; error?: string };
 
@@ -14,7 +15,7 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
   const [queue, setQueue] = useState<Item[]>([]);
   const current = queue[0];
 
-  function add(files: FileList | null, source: ReceiptSource) {
+  function add(files: FileList | File[] | null, source: ReceiptSource) {
     if (!files?.length) return;
     const items: Item[] = [...files].map((f) => ({ file: f, source: f.type === "application/pdf" ? "pdf" : source, state: "waiting" }));
     setQueue((q) => [...q, ...items]);
@@ -44,6 +45,7 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
         <>
           <button className="btn-primary h-28 text-xl" onClick={() => camera.current?.click()}>📷 領収書を撮る</button>
           <button className="btn-secondary" onClick={() => gallery.current?.click()}>写真・PDFから選ぶ（複数OK）</button>
+          <VideoCapture onConfirm={(files) => add(files, "video")} />
         </>
       )}
 
