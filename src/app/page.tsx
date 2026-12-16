@@ -22,7 +22,7 @@ export default async function Home() {
   const m = profitSummary(lines);
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-md flex-col gap-4 p-4 pb-24">
+    <main className="mx-auto flex min-h-dvh max-w-md flex-col gap-4 p-4 pb-28">
       <header className="flex items-center justify-between">
         <h1 className="text-lg font-bold">{profile.business_name}</h1>
         {profile.spreadsheet_id && (

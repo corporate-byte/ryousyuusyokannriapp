@@ -13,7 +13,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
     const { data } = await supabase.from("receipts").select("id, created_at, drive_web_link")
       .eq("status", "unconfirmed").is("deleted_at", null).order("created_at", { ascending: false }).limit(100);
     return (
-      <main className="mx-auto max-w-md p-4 pb-24">
+      <main className="mx-auto max-w-md p-4 pb-28">
         <h1 className="mb-3 text-lg font-bold">確認待ちの領収書</h1>
         <p className="mb-3 text-sm text-neutral-600">画像は保存済みで、まだ帳簿に入っていないものです。</p>
         <ul className="divide-y rounded-lg border">
@@ -45,7 +45,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
   const rows = (data ?? []) as unknown as Row[];
 
   return (
-    <main className="mx-auto max-w-md p-4 pb-24">
+    <main className="mx-auto max-w-md p-4 pb-28">
       <h1 className="mb-3 text-lg font-bold">一覧・検索</h1>
       <form className="mb-4 grid grid-cols-2 gap-2 text-sm">
         <label className="field">日付から<input type="date" name="from" defaultValue={sp.from} /></label>

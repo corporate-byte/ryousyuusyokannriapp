@@ -15,7 +15,7 @@ export default async function SettingsPage() {
   const TAX = { exempt: "免税事業者", taxable: "課税事業者", unknown: "わからない" } as Record<string, string>;
 
   return (
-    <main className="mx-auto flex max-w-md flex-col gap-5 p-4 pb-24">
+    <main className="mx-auto flex max-w-md flex-col gap-5 p-4 pb-28">
       <h1 className="text-lg font-bold">設定</h1>
       <section className="rounded-lg border p-3 text-sm">
         <div className="flex justify-between"><span>{profile.business_name}</span><span>{ENTITY[profile.entity_type]}</span></div>
@@ -24,7 +24,7 @@ export default async function SettingsPage() {
           {profile.entity_type === "sole" && ` ・${profile.blue_return ? "青色申告" : "白色申告"}`}
           {profile.entity_type === "corp" && ` ・事業年度 ${profile.fiscal_year_start_month}月始まり`}
         </div>
-        <Link href="/onboarding" className="text-blue-700">基本情報を変える</Link>
+        <Link href="/onboarding" className="btn-secondary mt-2 block text-center">基本情報を変える</Link>
       </section>
 
       <section className="flex flex-col gap-2">
