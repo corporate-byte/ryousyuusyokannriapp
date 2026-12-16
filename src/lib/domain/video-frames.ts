@@ -342,3 +342,48 @@ export function mergeScans<T extends Mergeable>(scans: T[], bestIdx: number): T 
   }
   return out;
 }
+
+export type LiveOptions = {
+  stableFrames?: number;  // これだけ続けて止まっていたら撮る
+  stillSimilarity?: number;
+  changeSimilarity?: number; // 撮った後、これ未満まで絵が変わったら次を撮れる状態に戻す
+  dupSimilarity?: number;    // すでに撮った領収書とこれ以上似ていれば撮らない
+  minSharpness?: number;
+  minContrast?: number;
+};
+
+/**
+ * カメラ映像を見ながら「領収書を止めて映したら1回だけ撮る」判断をする。
+ * 撮った後は、絵が大きく変わる（次の領収書に替える）までは撮らない。
+ */
+export function createLiveTrigger(opts: LiveOptions = {}) {
+  const { stableFrames = 4, stillSimilarity = 0.9, changeSimilarity = 0.75, dupSimilarity = 0.95, minSharpness = 80, minContrast = 12 } = opts;
+  let prev: Thumb | null = null;
+  let stable = 0;
+  let armed = true;
+  let last: Thumb | null = null;
+  const taken: Thumb[] = [];
+  return {
+    /** 1コマ渡す。撮るべきなら "capture" */
+    feed(f: { sharpness: number; contrast: number; thumb: Thumb }): "capture" | null {
+      const sim = prev ? similarity(prev, f.thumb, 2) : 0;
+      prev = f.thumb;
+      if (!armed) {
+        if (last && similarity(last, f.thumb, 3) < changeSimilarity) { armed = true; stable = 0; }
+        return null;
+      }
+      stable = sim >= stillSimilarity && f.sharpness >= minSharpness && f.contrast >= minContrast ? stable + 1 : 0;
+      if (stable < stableFrames) return null;
+      armed = false;
+      last = f.thumb;
+      if (taken.some((t) => similarity(t, f.thumb, 4) >= dupSimilarity)) return null; // 同じ領収書をもう一度映しただけ
+      taken.push(f.thumb);
+      return "capture";
+    },
+    /** 手動で撮ったとき */
+    markTaken(thumb: Thumb) { armed = false; last = thumb; taken.push(thumb); stable = 0; },
+    /** 0〜1：撮るまでの進み具合（画面表示用） */
+    progress() { return armed ? Math.min(1, stable / stableFrames) : 0; },
+    isArmed() { return armed; },
+  };
+}

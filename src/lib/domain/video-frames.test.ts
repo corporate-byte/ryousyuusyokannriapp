@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contrast, groupByContent, mergeScans, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
+import { contrast, createLiveTrigger, groupByContent, mergeScans, pickFrames, sameReceipt, sampleTimes, sharpness, similarity, thumbnail, type FrameScore, type Gray } from "./video-frames";
 import { vendorKey } from "./validate";
 
 // テスト用の「領収書」：乱数で作った横線の模様。seed が違えば別の領収書
@@ -166,5 +166,34 @@ describe("複数コマの読み取り結果をまとめる", () => {
     const m = mergeScans([scan({ total: 220 }, ["date"]), scan({ total: 220 }, ["date"])], 1);
     expect(m.date).toBeNull();
     expect(m.low_confidence).toContain("date");
+  });
+});
+
+describe("カメラで連続撮影：撮るタイミング", () => {
+  const live = (seed: number, dx = 0, dy = 0) => frame(0, receipt(seed, 120, 160, dx, dy));
+  it("止めて映したら1回だけ撮り、替えるまで撮らない。替えたらまた撮る", () => {
+    const t = createLiveTrigger();
+    const out: (string | null)[] = [];
+    for (let i = 0; i < 10; i++) out.push(t.feed(live(1, i % 2, 0)));
+    expect(out.filter((x) => x === "capture")).toHaveLength(1);
+    out.length = 0;
+    out.push(t.feed(frame(0, blur(receipt(2), 6))));
+    for (let i = 0; i < 8; i++) out.push(t.feed(live(2, 0, i % 2)));
+    expect(out.filter((x) => x === "capture")).toHaveLength(1);
+  });
+  it("同じ領収書を映し直しても2回目は撮らない", () => {
+    const t = createLiveTrigger();
+    let n = 0;
+    for (const seed of [1, 2, 1]) {
+      t.feed(frame(0, blur(receipt(seed + 20), 6)));
+      for (let i = 0; i < 6; i++) if (t.feed(live(seed)) === "capture") n++;
+    }
+    expect(n).toBe(2);
+  });
+  it("ぶれている間は撮らない", () => {
+    const t = createLiveTrigger();
+    let n = 0;
+    for (let i = 0; i < 10; i++) if (t.feed(frame(0, blur(receipt(1), 6))) === "capture") n++;
+    expect(n).toBe(0);
   });
 });

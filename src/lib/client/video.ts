@@ -7,6 +7,53 @@ export type ExtractedFrame = { time: number; file: File; scanFile: File; preview
 const MAX_PICKS = 30;
 const ANALYZE_WIDTH = 160;
 
+export type Box = { x: number; y: number; w: number; h: number };
+
+/** 元の解像度のコマについて、領収書の範囲（少し余白つき）と、その部分のくっきり具合を測る */
+export function measureFrame(full: HTMLCanvasElement): { box: Box; score: number } {
+  const vw = full.width, vh = full.height;
+  const aw = ANALYZE_WIDTH, ah = Math.max(1, Math.round((vh / vw) * aw));
+  const small = document.createElement("canvas");
+  small.width = aw;
+  small.height = ah;
+  const sctx = small.getContext("2d", { willReadFrequently: true })!;
+  sctx.drawImage(full, 0, 0, aw, ah);
+  const b = paperBox(toGray(sctx.getImageData(0, 0, aw, ah).data, aw, ah));
+  const sx = vw / aw, sy = vh / ah, mx = (b.x1 - b.x0) * 0.06, my = (b.y1 - b.y0) * 0.04;
+  const x = Math.max(0, Math.floor((b.x0 - mx) * sx)), y = Math.max(0, Math.floor((b.y0 - my) * sy));
+  const box = { x, y, w: Math.min(vw, Math.ceil((b.x1 + mx) * sx)) - x, h: Math.min(vh, Math.ceil((b.y1 + my) * sy)) - y };
+  // 紙の部分を幅640pxで見たときのシャープさ
+  const pw = Math.min(640, box.w), ph = Math.max(1, Math.round((box.h / box.w) * pw));
+  const probe = document.createElement("canvas");
+  probe.width = pw;
+  probe.height = ph;
+  const pctx = probe.getContext("2d", { willReadFrequently: true })!;
+  pctx.drawImage(full, box.x, box.y, box.w, box.h, 0, 0, pw, ph);
+  return { box, score: sharpness(toGray(pctx.getImageData(0, 0, pw, ph).data, pw, ph)) };
+}
+
+const toJpeg = (c: HTMLCanvasElement): Promise<Blob> =>
+  new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("画像の作成に失敗しました"))), "image/jpeg", 0.95));
+
+/** コマ全体（原本）と、領収書の部分だけ切り出した画像（読み取り用）を作る */
+export async function frameFiles(full: HTMLCanvasElement, box: Box, name: string, time: number, score: number): Promise<ExtractedFrame> {
+  const fullBlob = await toJpeg(full);
+  const out = document.createElement("canvas");
+  out.width = box.w;
+  out.height = box.h;
+  out.getContext("2d")!.drawImage(full, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
+  const cropBlob = await toJpeg(out);
+  return {
+    time,
+    file: new File([fullBlob], name, { type: "image/jpeg", lastModified: Date.now() }),
+    scanFile: new File([cropBlob], `crop_${name}`, { type: "image/jpeg", lastModified: Date.now() }),
+    previewUrl: URL.createObjectURL(cropBlob),
+    width: full.width,
+    height: full.height,
+    sharpness: score,
+  };
+}
+
 function once(el: HTMLMediaElement, ok: string, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => { cleanup(); reject(new Error("動画の読み込みに時間がかかりすぎました")); }, timeoutMs);
@@ -70,50 +117,20 @@ export async function extractReceiptFrames(
     full.width = vw;
     full.height = vh;
     const fctx = full.getContext("2d", { willReadFrequently: true })!;
-    const probe = document.createElement("canvas");
-    const pctx = probe.getContext("2d", { willReadFrequently: true })!;
     const frames: ExtractedFrame[] = [];
     for (let i = 0; i < picked.length; i++) {
       const p = picked[i];
-      let best: { time: number; score: number; box: { x: number; y: number; w: number; h: number } } | null = null;
+      let best: { time: number; score: number; box: Box } | null = null;
       for (const t of [p.time, ...p.alternates]) {
         await seek(video, t);
         fctx.drawImage(video, 0, 0, vw, vh);
-        // 紙の範囲（縮小画像で求めて元の大きさに戻す。少し余白をつける）
-        sctx.drawImage(full, 0, 0, aw, ah);
-        const b = paperBox(toGray(sctx.getImageData(0, 0, aw, ah).data, aw, ah));
-        const sx = vw / aw, sy = vh / ah, mx = (b.x1 - b.x0) * 0.06, my = (b.y1 - b.y0) * 0.04;
-        const x = Math.max(0, Math.floor((b.x0 - mx) * sx)), y = Math.max(0, Math.floor((b.y0 - my) * sy));
-        const box = { x, y, w: Math.min(vw, Math.ceil((b.x1 + mx) * sx)) - x, h: Math.min(vh, Math.ceil((b.y1 + my) * sy)) - y };
-        // 紙の部分を幅640pxで見たときのシャープさで比べる
-        const pw = Math.min(640, box.w), ph = Math.max(1, Math.round((box.h / box.w) * pw));
-        probe.width = pw;
-        probe.height = ph;
-        pctx.drawImage(full, box.x, box.y, box.w, box.h, 0, 0, pw, ph);
-        const score = sharpness(toGray(pctx.getImageData(0, 0, pw, ph).data, pw, ph));
-        if (!best || score > best.score) best = { time: t, score, box };
+        const m = measureFrame(full);
+        if (!best || m.score > best.score) best = { time: t, ...m };
       }
-      const { time, box } = best!;
-      await seek(video, time);
+      await seek(video, best!.time);
       fctx.drawImage(video, 0, 0, vw, vh);
-      const toJpeg = (c: HTMLCanvasElement): Promise<Blob> =>
-        new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("画像の作成に失敗しました"))), "image/jpeg", 0.95));
-      const fullBlob = await toJpeg(full);
-      const out = document.createElement("canvas");
-      out.width = box.w;
-      out.height = box.h;
-      out.getContext("2d")!.drawImage(full, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
-      const cropBlob = await toJpeg(out);
-      const name = `video_${file.name.replace(/\.[^.]+$/, "")}_${time.toFixed(2)}s.jpg`;
-      frames.push({
-        time,
-        file: new File([fullBlob], name, { type: "image/jpeg", lastModified: Date.now() }),
-        scanFile: new File([cropBlob], `crop_${name}`, { type: "image/jpeg", lastModified: Date.now() }),
-        previewUrl: URL.createObjectURL(cropBlob),
-        width: vw,
-        height: vh,
-        sharpness: best!.score,
-      });
+      const name = `video_${file.name.replace(/\.[^.]+$/, "")}_${best!.time.toFixed(2)}s.jpg`;
+      frames.push(await frameFiles(full, best!.box, name, best!.time, best!.score));
       onProgress?.(0.85 + ((i + 1) / Math.max(1, picked.length)) * 0.15);
     }
     return { frames, videoWidth: vw, videoHeight: vh };

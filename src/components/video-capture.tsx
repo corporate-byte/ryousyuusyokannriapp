@@ -1,6 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
 import { extractReceiptFrames, type ExtractedFrame } from "@/lib/client/video";
+import { LiveScan } from "./live-scan";
 import { previewScan, type Prescan, type ScanResult } from "@/lib/client/upload";
 import { groupByContent, mergeScans } from "@/lib/domain/video-frames";
 import { vendorKey } from "@/lib/domain/validate";
@@ -17,11 +18,12 @@ type Found = {
 
 const yen = (n: number | null | undefined) => (n == null ? "金額？" : `¥${n.toLocaleString("ja-JP")}`);
 
-// 動画モード：レシートを1枚ずつ映した動画から、1枚につき1コマを選ぶ
-//  1. 画像の変化から「領収書を映していたコマ」を選ぶ（スマホの中で処理）
-//  2. 選んだコマの内容を読み取り、日付・金額・支払先が同じものは1枚にまとめる（保存はまだしない）
+// まとめて撮る：
+//  ・かざして連続撮影（アプリがカメラを直接使い、止めて映すたびに高画質の静止画を撮る）
+//  ・撮影済みの動画から、1枚につき1コマを選ぶ
+// どちらも、撮ったコマの内容を読み取り、日付・金額・支払先が同じものは1枚にまとめる（保存はまだしない）
 export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) => void }) {
-  const input = useRef<HTMLInputElement>(null);
+  const [live, setLive] = useState(false);
   const library = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -41,6 +43,31 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
     setStatus("動画から領収書を探しています…");
     try {
       const r = await extractReceiptFrames(file, setProgress);
+      await process(r);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStatus(null);
+    }
+  }
+
+  async function fromLive(frames: ExtractedFrame[], w: number, h: number) {
+    setLive(false);
+    if (frames.length === 0) return;
+    setError(null);
+    setNote(null);
+    setFound(null);
+    try {
+      await process({ frames, videoWidth: w, videoHeight: h });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStatus(null);
+    }
+  }
+
+  async function process(r: { frames: ExtractedFrame[]; videoWidth: number; videoHeight: number }) {
+    {
       setAllFrames(r.frames);
       // 電帳法のスキャナ保存は200dpi以上。短い辺が1080px未満だと足りないことがある
       setLowRes(Math.min(r.videoWidth, r.videoHeight) < 1080);
@@ -93,10 +120,6 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
       });
       setFound(list);
       setSelected(new Set(list.flatMap((f, i) => (f.notReceipt ? [] : [i]))));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setStatus(null);
     }
   }
 
@@ -113,8 +136,6 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
 
   return (
     <div className="flex flex-col gap-2">
-      <input ref={input} type="file" accept="video/*" capture="environment" hidden
-        onChange={(e) => { void handle(e.target.files?.[0]); e.target.value = ""; }} />
       {/* 撮影済みの動画（写真アプリ・ファイル）から選ぶ */}
       <input ref={library} type="file" accept="video/*" hidden
         onChange={(e) => { void handle(e.target.files?.[0]); e.target.value = ""; }} />
@@ -122,12 +143,14 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
       {!found && status === null && (
         <>
           <div className="flex gap-2">
-            <button className="btn-secondary flex-[3]" onClick={() => input.current?.click()}>🎥 動画でまとめて撮る</button>
-            <button className="btn-secondary flex-[2]" onClick={() => library.current?.click()}>撮った動画を選ぶ</button>
+            <button className="btn-secondary flex-[3]" onClick={() => setLive(true)}>📸 かざして連続で撮る</button>
+            <button className="btn-secondary flex-[2]" onClick={() => library.current?.click()}>撮った動画から</button>
           </div>
-          <p className="hint text-center">レシートを並べて、1枚ずつ2秒ほど止めながら映してください</p>
+          <p className="hint text-center">レシートを1枚ずつかざして止めるだけで、自動で撮ります</p>
         </>
       )}
+
+      {live && <LiveScan onDone={(f, w, h) => void fromLive(f, w, h)} onCancel={() => setLive(false)} />}
 
       {status !== null && (
         <div className="rounded-xl border p-4 text-center text-sm text-neutral-600">
@@ -146,7 +169,7 @@ export function VideoCapture({ onConfirm }: { onConfirm: (picks: VideoPick[]) =>
           {note && <p className="mb-2 rounded bg-amber-50 p-2 text-xs text-amber-900">{note}（残りはまとめずに表示しています）</p>}
           {lowRes && (
             <p className="mb-2 rounded bg-amber-50 p-2 text-xs text-amber-900">
-              動画の画質が低めです。電子帳簿保存法の原本として残すなら、カメラの設定を 4K か 1080p にするか、写真で撮るのが確実です。
+              画質が低めです（短い辺が1080px未満）。電子帳簿保存法の原本として残すなら、写真で1枚ずつ撮るのが確実です。
             </p>
           )}
           <div className="grid grid-cols-3 gap-2">
