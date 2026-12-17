@@ -107,4 +107,30 @@ describe("弥生インポート形式", () => {
       expect(rows[rows.length - 1][0]).toBe("2101");
     }
   });
+
+  it("弥生の初期設定に無い科目は弥生の科目に置き換える", () => {
+    const meet = toYayoiEntry(txn({ accountCode: "meetings", accountName: "会議費", counterparty: "スタバ", description: "" }), taxable);
+    expect(meet.lines[0].debit?.account).toBe("雑費");
+    expect(meet.memo).toBe("会議費 スタバ");
+    const em = toYayoiEntry(txn({ paymentSource: "e_money" }), taxable);
+    expect(em.lines[0].credit?.account).toBe("その他の預金");
+    const bad = toYayoiEntry(txn({ accountCode: "bad_debts", accountName: "貸倒金" }), taxable);
+    expect(bad.lines[0].debit?.account).toBe("貸倒金(損失)");
+  });
+
+  it("書き出す科目はすべて弥生（個人・一般）の初期設定にある", () => {
+    // 弥生サポート「初期設定一覧」やよいの青色申告 の科目設定 個人/一般 から
+    const yayoi = new Set(["現金", "当座預金", "普通預金", "定期預金", "その他の預金", "売掛金", "前払金", "工具器具備品",
+      "事業主貸", "買掛金", "借入金", "未払金", "預り金", "事業主借", "元入金", "売上高", "雑収入", "仕入高", "租税公課", "荷造運賃",
+      "水道光熱費", "旅費交通費", "通信費", "広告宣伝費", "接待交際費", "損害保険料", "修繕費", "消耗品費", "減価償却費", "福利厚生費",
+      "給料賃金", "外注工賃", "利子割引料", "地代家賃", "貸倒金(損失)", "支払手数料", "車両費", "雑費"]);
+    const sources = ["cash", "bank", "card", "owner", "e_money", "receivable"] as const;
+    for (const a of accountTemplates("sole").filter((x) => x.category === "expense" || x.category === "revenue")) {
+      for (const ps of sources) {
+        const e = toYayoiEntry(txn({ kind: a.category === "revenue" ? "income" : "expense", accountCode: a.code, accountName: a.name,
+          paymentSource: ps, businessRatio: 50 }), taxable);
+        for (const l of e.lines) for (const s of [l.debit, l.credit]) if (s) expect(yayoi.has(s.account), `${a.name}/${ps} → ${s.account}`).toBe(true);
+      }
+    }
+  });
 });

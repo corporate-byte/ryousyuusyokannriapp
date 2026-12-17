@@ -44,6 +44,25 @@ const NON_TAXABLE_ACCOUNTS = new Set([
   "interest", "depreciation", "bad_debts",
 ]);
 
+/**
+ * 弥生（個人・一般）の初期設定に無い科目を、弥生にある科目へ置き換える。
+ * 出典：弥生サポート「初期設定一覧」やよいの青色申告（科目設定 個人/一般）。
+ * 雑費にまとめる科目は、摘要の先頭に元の科目名を残す。
+ */
+const YAYOI_SOLE: Record<string, { name: string; keepInMemo?: boolean }> = {
+  e_money: { name: "その他の預金" },
+  bad_debts: { name: "貸倒金(損失)" },
+  meetings: { name: "雑費", keepInMemo: true },
+  books: { name: "雑費", keepInMemo: true },
+  training: { name: "雑費", keepInMemo: true },
+  memberships: { name: "雑費", keepInMemo: true },
+};
+
+export function yayoiAccount(code: string, appName: string, entity: EntityType): { name: string; keepInMemo: boolean } {
+  const m = entity === "sole" ? YAYOI_SOLE[code] : undefined;
+  return m ? { name: m.name, keepInMemo: !!m.keepInMemo } : { name: appName, keepInMemo: false };
+}
+
 type Side = { account: string; tax: string; amount: number };
 type Line = { debit?: Side; credit?: Side };
 
@@ -79,10 +98,12 @@ function taxLabel(kind: "expense" | "income", rate: "10" | "8" | "none", opts: Y
 
 /** 経費・売上1件を弥生の仕訳（複数行可）にする。アプリの仕訳（buildJournalLines）と金額は同じになる */
 export function toYayoiEntry(t: YayoiTxn, opts: YayoiOptions): YayoiEntry {
-  const name = (code: string) => opts.accountNames[code] ?? code;
+  const name = (code: string) => yayoiAccount(code, opts.accountNames[code] ?? code, opts.entity).name;
   const pay = name(paymentAccountCode(t.paymentSource, opts.entity, t.kind));
+  const main = yayoiAccount(t.accountCode, t.accountName, opts.entity);
+  t = { ...t, accountName: main.name };
   const { b10, b8, other, guessed } = rateBuckets(t);
-  const memo = [t.counterparty, t.description].filter(Boolean).join(" ");
+  const memo = [main.keepInMemo ? opts.accountNames[t.accountCode] : "", t.counterparty, t.description].filter(Boolean).join(" ");
   const base = { txnId: t.id, date: t.txnDate, memo, flagged: guessed };
 
   if (t.kind === "income") {
