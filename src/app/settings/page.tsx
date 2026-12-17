@@ -39,6 +39,11 @@ export default async function SettingsPage() {
       </section>
 
       <section className="flex flex-col gap-2">
+        <h2 className="font-bold">申告</h2>
+        <Link href="/settings/yayoi" className="btn-primary text-center">弥生で申告する（弥生用ファイルを作る）</Link>
+      </section>
+
+      <section className="flex flex-col gap-2">
         <h2 className="font-bold">残高・控除</h2>
         <Link href="/settings/opening" className="btn-secondary text-center">年の始めの残高（期首残高）</Link>
         {profile.entity_type === "sole" && <Link href="/settings/deductions" className="btn-secondary text-center">所得控除の入力（社会保険料など）</Link>}
