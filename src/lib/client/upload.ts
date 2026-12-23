@@ -128,6 +128,7 @@ export async function captureReceipt(file: File, source: ReceiptSource, onStep?:
   } else {
     scan = data.result as ScanResult;
   }
-  const previewUrl = file.type === "application/pdf" ? "" : `data:${small.mediaType};base64,${small.data}`;
+  // 確認画面の画像は元ファイルを指すだけにする（大きな文字列を何十枚分もメモリに持たない）
+  const previewUrl = file.type === "application/pdf" ? "" : URL.createObjectURL(file);
   return { receiptId, duplicateOf, scan, scanError, previewUrl };
 }

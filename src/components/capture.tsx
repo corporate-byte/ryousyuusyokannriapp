@@ -9,6 +9,8 @@ import { vendorKey } from "@/lib/domain/validate";
 
 type Item = { file: File; source: ReceiptSource; batch: string; prescan?: Prescan; merged?: ScanResult; state: "waiting" | "working" | "ready" | "error"; step?: string; result?: Captured; error?: string };
 
+const CONCURRENCY = 2;
+
 const keyOf = (c?: Captured): ScanKey | null => (c?.scan ? { date: c.scan.date, total: c.scan.total, vendor: c.scan.vendor } : null);
 
 // 片手で：①「撮る」→ ②カメラで撮影 → ③「保存」
@@ -20,6 +22,9 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
   // 同じまとまり（動画1本・まとめて選んだ写真）の中で、すでに扱った領収書の内容
   const [seen, setSeen] = useState<{ batch: string; key: ScanKey; receiptId: string }[]>([]);
   const [skipping, setSkipping] = useState(false);
+  // 一度に処理する枚数。写真を何十枚も選んだときに全部を同時に読み込むと、スマホのメモリが足りずにページが落ちる
+  const pending = useRef<Item[]>([]);
+  const active = useRef(0);
   const current = queue[0];
   const dupInBatch = (() => {
     const k = keyOf(current?.result);
@@ -34,8 +39,17 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
     const batch = crypto.randomUUID();
     const items: Item[] = [...files].map((f, i) => ({ file: f, source: f.type === "application/pdf" ? "pdf" : source, batch, prescan: prescans?.[i], merged: merged?.[i], state: "waiting" }));
     setQueue((q) => [...q, ...items]);
-    // 並べた順に表示しつつ、読み取りは裏で進める
-    items.forEach((it) => void run(it));
+    // 並べた順に、裏で少しずつ読み取る
+    pending.current.push(...items);
+    pump();
+  }
+
+  function pump() {
+    while (active.current < CONCURRENCY && pending.current.length) {
+      const it = pending.current.shift()!;
+      active.current++;
+      void run(it).finally(() => { active.current--; pump(); });
+    }
   }
 
   async function run(item: Item) {
@@ -55,6 +69,7 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
   const next = () => {
     const k = keyOf(current?.result);
     if (current?.result && k) setSeen((s) => [...s, { batch: current.batch, key: k, receiptId: current.result!.receiptId }]);
+    if (current?.result?.previewUrl) URL.revokeObjectURL(current.result.previewUrl);
     setQueue((q) => q.slice(1));
     router.refresh();
   };
@@ -65,6 +80,7 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
     setSkipping(true);
     await fetch(`/api/receipts/${current.result.receiptId}`, { method: "DELETE" }).catch(() => null);
     setSkipping(false);
+    if (current.result.previewUrl) URL.revokeObjectURL(current.result.previewUrl);
     setQueue((q) => q.slice(1));
   }
 
