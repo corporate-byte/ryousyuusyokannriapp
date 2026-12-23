@@ -1,7 +1,10 @@
 "use client";
 import { useState } from "react";
 
-type Summary = { files: number; entries: number; rows: number; flagged: number; skipped: number; accountNames: string[] };
+import { ASSET_LABEL, type AssetTreatment } from "@/lib/domain/assets";
+
+type Summary = { files: number; entries: number; rows: number; flagged: number; skipped: number; accountNames: string[];
+  withholdingTotal: number; assets: { date: string; name: string; amount: number; treatment: AssetTreatment; businessRatio: number }[] };
 
 export function YayoiExport() {
   const thisYear = new Date().getFullYear();
@@ -43,6 +46,23 @@ export function YayoiExport() {
             </a>
           ))}
           <p className="text-xs text-neutral-500">使っている勘定科目：{sum.accountNames.join("・")}</p>
+          {sum.withholdingTotal > 0 && (
+            <p className="rounded bg-blue-50 p-2 text-sm">
+              源泉徴収された所得税の合計：<b>¥{sum.withholdingTotal.toLocaleString()}</b><br />
+              <span className="text-xs">確定申告書の「源泉徴収税額」の欄に入れます（支払調書の額と合っているか確認してください）。</span>
+            </p>
+          )}
+          {sum.assets.length > 0 && (
+            <div className="rounded bg-amber-50 p-2 text-sm">
+              <p className="font-bold">弥生の［固定資産の登録］で登録する物</p>
+              <ul className="mt-1 space-y-1">
+                {sum.assets.map((a, i) => (
+                  <li key={i}>・{a.date} {a.name} ¥{a.amount.toLocaleString()} → {ASSET_LABEL[a.treatment]}（事業割合 {a.businessRatio}%）</li>
+                ))}
+              </ul>
+              <p className="mt-1 text-xs">取り込んだあとに登録すると、その年の減価償却費を弥生が計算します。登録しないと経費になりません。</p>
+            </div>
+          )}
         </>
       )}
     </section>

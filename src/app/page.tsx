@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { appContext } from "@/lib/server/context";
+import { appContext, taxProfileOf } from "@/lib/server/context";
 import { Capture } from "@/components/capture";
 import { Disclaimer } from "@/components/disclaimer";
 import { BottomNav } from "@/components/bottom-nav";
@@ -36,7 +36,7 @@ export default async function Home() {
         <Stat label="差引" value={m.profit} />
       </section>
 
-      <Capture accounts={accounts} />
+      <Capture accounts={accounts} profile={taxProfileOf(profile)} />
 
       {!!unconfirmed && (
         <Link href="/transactions?tab=unconfirmed" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">

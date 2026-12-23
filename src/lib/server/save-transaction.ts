@@ -4,6 +4,7 @@ import { z } from "zod";
 import { buildJournalLines, JournalError } from "@/lib/domain/journal";
 import { isIsoDate, isValidInvoiceNumberFormat, normalizeInvoiceNumber, taxFromInclusive, vendorKey } from "@/lib/domain/validate";
 import type { EntityType } from "@/lib/domain/accounts";
+import { isCapitalized } from "@/lib/domain/assets";
 
 const intOrNull = z.union([z.number().int().nonnegative(), z.null()]).optional().transform((v) => v ?? null);
 
@@ -23,6 +24,9 @@ export const transactionSchema = z.object({
   memo: z.string().max(2000).default(""),
   receipt_id: z.string().uuid().optional().nullable(),
   remember_vendor: z.boolean().default(true),
+  withholding_tax: intOrNull,
+  asset_treatment: z.enum(["expense", "small_special", "lump_3y", "depreciate"]).optional().nullable(),
+  asset_name: z.string().trim().max(100).default(""),
 });
 export type TransactionPayload = z.input<typeof transactionSchema>;
 
@@ -50,12 +54,15 @@ export async function saveTransaction(supabase: SupabaseClient, userId: string, 
   if (!main) throw new SaveError("勘定科目が見つかりません");
   if (t.kind === "expense" && main.category !== "expense") throw new SaveError("経費の科目を選んでください");
   if (t.kind === "income" && main.category !== "revenue") throw new SaveError("売上の科目を選んでください");
+  const withholding = t.kind === "income" ? (t.withholding_tax || null) : null;
+  const assetTreatment = t.kind === "expense" ? (t.asset_treatment ?? null) : null;
 
   let lines;
   try {
     lines = buildJournalLines(
       { kind: t.kind, totalAmount: t.total_amount, accountCode: main.code, paymentSource: t.payment_source,
-        businessRatio: t.kind === "income" ? 100 : t.business_ratio },
+        businessRatio: t.kind === "income" ? 100 : t.business_ratio,
+        withholdingTax: withholding ?? 0, capitalize: isCapitalized(assetTreatment) },
       profile.entity_type as EntityType,
     );
   } catch (e) {
@@ -87,6 +94,9 @@ export async function saveTransaction(supabase: SupabaseClient, userId: string, 
     memo: t.memo,
     receipt_id: t.receipt_id ?? "",
     status: "confirmed",
+    withholding_tax: withholding,
+    asset_treatment: assetTreatment ?? "",
+    asset_name: assetTreatment && assetTreatment !== "expense" ? t.asset_name : "",
   };
   const { data: id, error } = await supabase.rpc("save_transaction", { p_txn, p_lines });
   if (error) throw new SaveError(error.message);

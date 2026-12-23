@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { TransactionForm, valuesFromScan, type AccountOption, type FormValues } from "@/components/transaction-form";
+import { TransactionForm, valuesFromScan, type AccountOption, type FormValues, type TaxProfile } from "@/components/transaction-form";
 import type { ScanResult } from "@/lib/client/upload";
 
 type Hist = { action: string; changed_at: string; old_data: Record<string, unknown> | null; new_data: Record<string, unknown> | null };
@@ -9,8 +9,8 @@ const WATCH = ["txn_date", "counterparty", "total_amount", "account_id", "busine
 const LABEL: Record<string, string> = { txn_date: "日付", counterparty: "取引先", total_amount: "金額", account_id: "科目", business_ratio: "事業割合",
   payment_source: "支払方法", invoice_number: "登録番号", amount_10: "10%対象", amount_8: "8%対象", description: "内容" };
 
-export function EditTransaction({ accounts, initial, receiptLink, history, isNew, receiptId, scan }: {
-  accounts: AccountOption[]; initial?: FormValues; receiptLink: string | null; history: Hist[];
+export function EditTransaction({ profile, accounts, initial, receiptLink, history, isNew, receiptId, scan }: {
+  profile: TaxProfile; accounts: AccountOption[]; initial?: FormValues; receiptLink: string | null; history: Hist[];
   isNew?: boolean; receiptId?: string; scan?: ScanResult | null;
 }) {
   const router = useRouter();
@@ -23,6 +23,7 @@ export function EditTransaction({ accounts, initial, receiptLink, history, isNew
       <button className="mb-3 text-sm text-blue-700" onClick={() => router.back()}>← 戻る</button>
       {receiptLink && <a href={receiptLink} target="_blank" rel="noreferrer" className="mb-3 block text-sm text-blue-700">領収書の画像を見る ↗</a>}
       <TransactionForm
+        profile={profile}
         accounts={accounts}
         initial={initial ?? valuesFromScan(scan ?? null, accounts, receiptId!)}
         lowConfidence={isNew ? scan?.low_confidence : []}

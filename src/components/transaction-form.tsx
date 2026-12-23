@@ -5,8 +5,11 @@ import { PAYMENT_SOURCE_LABEL, type PaymentSource } from "@/lib/domain/accounts"
 import { businessPortion } from "@/lib/domain/journal";
 import { vendorKey } from "@/lib/domain/validate";
 import type { ScanResult } from "@/lib/client/upload";
+import { ASSET_LABEL, assetOptions, estimateWithholding, needsAssetCheck, type AssetTreatment } from "@/lib/domain/assets";
 
-export type AccountOption = { id: string; name: string; category: string; default_business_ratio: number };
+export type AccountOption = { id: string; code?: string; name: string; category: string; default_business_ratio: number };
+/** 源泉徴収・減価償却の案内に使う利用者の情報 */
+export type TaxProfile = { entity: "sole" | "corp"; blue: boolean };
 
 export type FormValues = {
   id?: string;
@@ -23,6 +26,9 @@ export type FormValues = {
   description: string;
   memo: string;
   receipt_id?: string | null;
+  withholding_tax: string;
+  asset_treatment: AssetTreatment | "";
+  asset_name: string;
 };
 
 const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
@@ -47,6 +53,7 @@ export function valuesFromScan(scan: ScanResult | null, accounts: AccountOption[
     description: scan?.summary ?? "",
     memo: "",
     receipt_id: receiptId,
+    withholding_tax: "", asset_treatment: "", asset_name: "",
   };
 }
 
@@ -56,15 +63,17 @@ export function emptyValues(kind: "expense" | "income", accounts: AccountOption[
     kind, txn_date: today(), counterparty: "", total_amount: "", amount_10: "", amount_8: "", invoice_number: "",
     payment_source: kind === "income" ? "bank" : "cash", account_id: acc?.id ?? "", business_ratio: 100,
     description: "", memo: "", receipt_id: null,
+    withholding_tax: "", asset_treatment: "", asset_name: "",
   };
 }
 
 const toInt = (s: string) => (s.trim() === "" ? null : Number(s.replace(/[,，円¥\s]/g, "")));
 
 export function TransactionForm({
-  accounts, initial, lowConfidence = [], warnings = [], duplicateOf, onSaved, onCancel,
+  accounts, initial, lowConfidence = [], warnings = [], duplicateOf, onSaved, onCancel, profile = { entity: "sole", blue: true },
 }: {
   accounts: AccountOption[];
+  profile?: TaxProfile;
   initial: FormValues;
   lowConfidence?: string[];
   warnings?: string[];
@@ -118,9 +127,21 @@ export function TransactionForm({
   }, [v.total_amount, v.txn_date, v.id]);
 
   const total = toInt(v.total_amount) ?? 0;
+  const account = accounts.find((a) => a.id === v.account_id);
+  const assetCheck = needsAssetCheck(v.kind, account?.code, total);
+  // 「1つ10万円以上の物」かどうか。編集のときは保存済みの扱いから決める
+  const [isAsset, setIsAsset] = useState<boolean | null>(initial.asset_treatment ? initial.asset_treatment !== "expense" : null);
+  const [unitPrice, setUnitPrice] = useState(initial.asset_treatment && initial.asset_treatment !== "expense" ? initial.total_amount : "");
+  const unit = toInt(unitPrice) ?? total;
+  const assetOpts = assetOptions(unit, v.txn_date || today(), profile.blue);
+  const withholding = toInt(v.withholding_tax) ?? 0;
 
   async function save() {
     if (!v.txn_date) return setError("日付が読み取れませんでした。領収書を見て入力してください");
+    if (assetCheck && isAsset === null) return setError("10万円以上の買い物です。「1つ10万円以上の物か」を選んでください");
+    if (assetCheck && isAsset && !v.asset_treatment) return setError("経費にする方法を選んでください");
+    if (withholding >= total && withholding > 0) return setError("源泉徴収税額が売上金額以上になっています");
+    const treatment: AssetTreatment | null = !assetCheck ? null : isAsset ? (v.asset_treatment || null) : "expense";
     setSaving(true);
     setError(null);
     const res = await fetch("/api/transactions", {
@@ -132,6 +153,9 @@ export function TransactionForm({
         invoice_number: v.invoice_number || null, payment_source: v.payment_source, account_id: v.account_id,
         business_ratio: v.kind === "income" ? 100 : v.business_ratio, description: v.description, memo: v.memo,
         receipt_id: v.receipt_id || null,
+        withholding_tax: v.kind === "income" && profile.entity === "sole" ? withholding || null : null,
+        asset_treatment: treatment,
+        asset_name: v.asset_name,
       }),
     });
     const body = await res.json().catch(() => ({}));
@@ -194,6 +218,59 @@ export function TransactionForm({
           {v.business_ratio < 100 && total > 0 && <span className="hint">経費にするのは ¥{businessPortion(total, v.business_ratio).toLocaleString()}</span>}
           <input type="range" min={0} max={100} step={5} value={v.business_ratio} onChange={(e) => set("business_ratio", Number(e.target.value))} />
         </label>
+      )}
+
+      {v.kind === "income" && profile.entity === "sole" && (
+        <fieldset className="field rounded-lg border p-3">
+          <legend>源泉徴収（報酬から所得税が引かれて振り込まれた場合）</legend>
+          <div className="flex items-center gap-2">
+            <input inputMode="numeric" className="flex-1 text-right" placeholder="引かれた額（なければ空欄）" value={v.withholding_tax}
+              onChange={(e) => set("withholding_tax", e.target.value)} />
+            <button type="button" className="btn-secondary whitespace-nowrap text-sm" disabled={!total}
+              onClick={() => set("withholding_tax", String(estimateWithholding(total)))}>10.21%で計算</button>
+          </div>
+          <p className="hint">
+            金額は請求した額（引かれる前）を入れてください。
+            {withholding > 0 && total > withholding && <> 入金額 ¥{(total - withholding).toLocaleString()}・引かれた ¥{withholding.toLocaleString()} は確定申告で差し引かれます（事業主貸で記帳）。</>}
+            計算の額は目安です。支払明細・支払調書の額を入れてください。
+          </p>
+        </fieldset>
+      )}
+
+      {assetCheck && (
+        <fieldset className="field rounded-lg border-2 border-amber-400 bg-amber-50 p-3">
+          <legend className="font-bold">10万円以上の買い物です</legend>
+          <p className="text-sm">この中に「1つ（1セット）で10万円以上の物」はありますか？（パソコン・カメラ・機械・家具など）</p>
+          <div className="chips mt-1">
+            <button type="button" aria-pressed={isAsset === false} onClick={() => { setIsAsset(false); set("asset_treatment", ""); }}>ない（そのまま経費）</button>
+            <button type="button" aria-pressed={isAsset === true} onClick={() => { setIsAsset(true); if (!v.asset_treatment) set("asset_treatment", assetOptions(unit, v.txn_date || today(), profile.blue)[0].value); }}>ある</button>
+          </div>
+          {isAsset && (
+            <div className="mt-2 flex flex-col gap-2">
+              <label className="field">物の名前<input value={v.asset_name} placeholder="例：ノートパソコン" onChange={(e) => set("asset_name", e.target.value)} /></label>
+              <label className="field">その物の金額（1つあたり・税込）
+                <input inputMode="numeric" className="text-right" value={unitPrice} placeholder={String(total)} onChange={(e) => {
+                  setUnitPrice(e.target.value);
+                  const first = assetOptions(toInt(e.target.value) ?? total, v.txn_date || today(), profile.blue)[0].value;
+                  set("asset_treatment", first);
+                }} />
+              </label>
+              {assetOpts.map((o, i) => (
+                <label key={o.value} className={`flex gap-2 rounded border bg-white p-2 text-sm ${v.asset_treatment === o.value ? "border-blue-600" : ""}`}>
+                  <input type="radio" name="asset" checked={v.asset_treatment === o.value} onChange={() => set("asset_treatment", o.value)} />
+                  <span><b>{o.label}</b>{i === 0 && <span className="hint">（おすすめ）</span>}<br /><span className="text-neutral-600">{o.detail}</span></span>
+                </label>
+              ))}
+              {v.asset_treatment && v.asset_treatment !== "expense" && (
+                <p className="hint">
+                  「工具器具備品」として記帳します。弥生では取り込んだあと［固定資産の登録］で「{ASSET_LABEL[v.asset_treatment]}」として登録すると、
+                  その年の経費（減価償却費）が計算されます。事業で使う割合（{v.business_ratio}%）も登録の時に入れてください。
+                  金額の基準は税制改正で変わることがあります（要確認）。
+                </p>
+              )}
+            </div>
+          )}
+        </fieldset>
       )}
 
       <button type="button" className="text-left text-sm text-blue-700" onClick={() => setMore(!more)}>

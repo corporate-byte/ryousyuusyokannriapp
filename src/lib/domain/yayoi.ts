@@ -13,6 +13,7 @@
 import { businessPortion } from "./journal";
 import type { EntityType, PaymentSource } from "./accounts";
 import { paymentAccountCode, privatePortionAccountCode } from "./accounts";
+import { isCapitalized, type AssetTreatment } from "./assets";
 
 export type YayoiTxn = {
   id: string;
@@ -28,6 +29,9 @@ export type YayoiTxn = {
   accountCode: string;
   accountName: string;
   businessRatio: number;
+  withholdingTax?: number | null;
+  assetTreatment?: AssetTreatment | null;
+  assetName?: string;
 };
 
 export type YayoiOptions = {
@@ -111,7 +115,22 @@ export function toYayoiEntry(t: YayoiTxn, opts: YayoiOptions): YayoiEntry {
     if (b10) credits.push({ account: t.accountName, tax: taxLabel("income", "10", opts, false), amount: b10 });
     if (b8) credits.push({ account: t.accountName, tax: taxLabel("income", "8", opts, false), amount: b8 });
     if (other) credits.push({ account: t.accountName, tax: NONE, amount: other });
-    return { ...base, lines: pairUp([{ account: pay, tax: NONE, amount: t.totalAmount }], credits) };
+    const w = t.withholdingTax ?? 0;
+    const debits: Side[] = [{ account: pay, tax: NONE, amount: t.totalAmount - w }];
+    // 源泉徴収された所得税は事業主貸（アプリの仕訳と同じ）
+    if (w > 0) debits.push({ account: name("owner_draw"), tax: NONE, amount: w });
+    return { ...base, lines: pairUp(debits, credits) };
+  }
+
+  if (isCapitalized(t.assetTreatment)) {
+    // 10万円以上の物は工具器具備品で取り込み、弥生の［固定資産の登録］で償却する
+    const asset = name("fixed_assets");
+    const debits: Side[] = [];
+    if (b10) debits.push({ account: asset, tax: taxLabel("expense", "10", opts, t.isQualifiedInvoice), amount: b10 });
+    if (b8) debits.push({ account: asset, tax: taxLabel("expense", "8", opts, t.isQualifiedInvoice), amount: b8 });
+    if (other) debits.push({ account: asset, tax: NONE, amount: other });
+    const memo2 = [t.assetName, memo].filter(Boolean).join(" ");
+    return { ...base, memo: memo2, lines: pairUp(debits, [{ account: pay, tax: NONE, amount: t.totalAmount }]) };
   }
 
   const business = businessPortion(t.totalAmount, t.businessRatio);

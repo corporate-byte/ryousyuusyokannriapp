@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { captureReceipt, type Captured, type Prescan, type ReceiptSource, type ScanResult } from "@/lib/client/upload";
-import { TransactionForm, valuesFromScan, type AccountOption } from "./transaction-form";
+import { TransactionForm, valuesFromScan, type AccountOption, type TaxProfile } from "./transaction-form";
 import { VideoCapture } from "./video-capture";
 import { sameReceipt, type ScanKey } from "@/lib/domain/video-frames";
 import { vendorKey } from "@/lib/domain/validate";
@@ -17,7 +17,7 @@ const GALLERY_ACCEPT = "image/heic,image/heif,image/jpeg,image/png,image/webp,ap
 const keyOf = (c?: Captured): ScanKey | null => (c?.scan ? { date: c.scan.date, total: c.scan.total, vendor: c.scan.vendor } : null);
 
 // 片手で：①「撮る」→ ②カメラで撮影 → ③「保存」
-export function Capture({ accounts }: { accounts: AccountOption[] }) {
+export function Capture({ accounts, profile }: { accounts: AccountOption[]; profile?: TaxProfile }) {
   const router = useRouter();
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
@@ -132,6 +132,7 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
               )}
               <TransactionForm
                 key={current.result.receiptId}
+                profile={profile}
                 accounts={accounts}
                 initial={valuesFromScan(current.result.scan, accounts, current.result.receiptId)}
                 lowConfidence={current.result.scan?.low_confidence}

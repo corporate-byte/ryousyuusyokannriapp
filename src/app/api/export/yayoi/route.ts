@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     const part = sp.get("part");
     if (part == null) {
       return NextResponse.json({ files: out.files.length, entries: out.entries, rows: out.rows, flagged: out.flagged,
-        skipped: out.skipped.length, accountNames: out.accountNames });
+        skipped: out.skipped.length, accountNames: out.accountNames, withholdingTotal: out.withholdingTotal, assets: out.assets });
     }
     const i = Number(part) - 1;
     if (!Number.isInteger(i) || i < 0 || i >= out.files.length) return jsonError("ファイルがありません", 404);

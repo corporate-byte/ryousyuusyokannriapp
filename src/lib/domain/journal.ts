@@ -14,6 +14,8 @@ export type TransactionInput = {
   accountCode: string;        // 経費なら経費科目、売上なら収益科目
   paymentSource: PaymentSource;
   businessRatio: number;      // 0〜100（経費のみ有効）
+  withholdingTax?: number;    // 売上から差し引かれた源泉所得税（個人のみ）
+  capitalize?: boolean;       // 10万円以上の物を資産（工具器具備品）として記帳する
 };
 
 export type JournalLine = {
@@ -40,9 +42,24 @@ export function buildJournalLines(txn: TransactionInput, entity: EntityType): Jo
   const payAccount = paymentAccountCode(txn.paymentSource, entity, txn.kind);
 
   if (txn.kind === "income") {
+    const w = txn.withholdingTax ?? 0;
+    if (!Number.isInteger(w) || w < 0 || w >= txn.totalAmount) {
+      throw new JournalError("源泉徴収税額は0円以上、売上金額より小さくしてください");
+    }
+    if (w > 0 && entity !== "sole") throw new JournalError("源泉徴収税額の入力は個人事業主のみ対応しています");
+    // 源泉徴収された分は、所得税の前払い（事業主貸）。確定申告で精算される
+    const lines: JournalLine[] = [{ side: "debit", accountCode: payAccount, amount: txn.totalAmount - w }];
+    if (w > 0) lines.push({ side: "debit", accountCode: "owner_draw", amount: w });
+    lines.push({ side: "credit", accountCode: txn.accountCode, amount: txn.totalAmount });
+    return lines;
+  }
+
+  // 10万円以上の物を資産として記帳：取得価額の全額を工具器具備品へ。
+  // 事業で使う割合は、減価償却（弥生の固定資産の登録）で掛ける
+  if (txn.capitalize) {
     return [
-      { side: "debit", accountCode: payAccount, amount: txn.totalAmount },
-      { side: "credit", accountCode: txn.accountCode, amount: txn.totalAmount },
+      { side: "debit", accountCode: "fixed_assets", amount: txn.totalAmount },
+      { side: "credit", accountCode: payAccount, amount: txn.totalAmount },
     ];
   }
 
