@@ -13,17 +13,37 @@ export async function downscaleForScan(file: Blob, maxSide = 1600): Promise<{ da
   if (file.type === "application/pdf") {
     return { data: await blobToBase64(file), mediaType: "application/pdf" };
   }
-  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
-  const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
-  const w = Math.round(bmp.width * scale);
-  const h = Math.round(bmp.height * scale);
+  const img = await decodeImage(file);
+  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+  const w = Math.round(img.width * scale);
+  const h = Math.round(img.height * scale);
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
-  canvas.getContext("2d")!.drawImage(bmp, 0, 0, w, h);
-  bmp.close();
+  canvas.getContext("2d")!.drawImage(img.source, 0, 0, w, h);
+  img.close();
   const out: Blob = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("画像の変換に失敗しました"))), "image/jpeg", 0.85));
   return { data: await blobToBase64(out), mediaType: "image/jpeg" };
+}
+
+/** 画像を読み込む。createImageBitmap で読めない形式（端末によっては HEIC）は <img> で読む */
+async function decodeImage(file: Blob): Promise<{ source: CanvasImageSource; width: number; height: number; close: () => void }> {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    return { source: bmp, width: bmp.width, height: bmp.height, close: () => bmp.close() };
+  } catch {
+    const url = URL.createObjectURL(file);
+    const el = new Image();
+    el.decoding = "async";
+    el.src = url;
+    try {
+      await el.decode();
+    } catch {
+      URL.revokeObjectURL(url);
+      throw new Error("この画像は読み込めませんでした（形式に対応していない可能性があります）");
+    }
+    return { source: el, width: el.naturalWidth, height: el.naturalHeight, close: () => URL.revokeObjectURL(url) };
+  }
 }
 
 async function blobToBase64(b: Blob): Promise<string> {
@@ -106,7 +126,8 @@ export async function captureReceipt(file: File, source: ReceiptSource, onStep?:
   onStep?.("画像を準備中…");
   const [hash, small] = await Promise.all([sha256Hex(file), downscaleForScan(file)]);
   const stamp = new Date().toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(/[-: ]/g, "").slice(0, 14);
-  const ext = file.type === "application/pdf" ? "pdf" : (file.type.split("/")[1] ?? "jpg").replace("jpeg", "jpg");
+  const ext = file.type === "application/pdf" ? "pdf"
+    : (file.type.split("/")[1] || file.name.split(".").pop()?.toLowerCase() || "jpg").replace("jpeg", "jpg");
 
   onStep?.("ドライブに保存中…");
   const driveFileId = await uploadToDrive(file, `receipt_${stamp}_${hash.slice(0, 8)}.${ext}`);

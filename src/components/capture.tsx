@@ -10,6 +10,9 @@ import { vendorKey } from "@/lib/domain/validate";
 type Item = { file: File; source: ReceiptSource; batch: string; prescan?: Prescan; merged?: ScanResult; state: "waiting" | "working" | "ready" | "error"; step?: string; result?: Captured; error?: string };
 
 const CONCURRENCY = 2;
+// 「image/*」だと iPhone は選んだ写真を全部 JPEG に変換してから渡すため、何十枚も選ぶとピッカーが固まる。
+// HEIC を名指しすると変換せずにそのまま渡してくれる（読み込みはアプリ側で行う）。
+const GALLERY_ACCEPT = "image/heic,image/heif,image/jpeg,image/png,image/webp,application/pdf";
 
 const keyOf = (c?: Captured): ScanKey | null => (c?.scan ? { date: c.scan.date, total: c.scan.total, vendor: c.scan.vendor } : null);
 
@@ -87,7 +90,7 @@ export function Capture({ accounts }: { accounts: AccountOption[] }) {
   return (
     <section className="flex flex-col gap-3">
       <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { add(e.target.files, "camera"); e.target.value = ""; }} />
-      <input ref={gallery} type="file" accept="image/*,application/pdf" multiple hidden onChange={(e) => { add(e.target.files, "gallery"); e.target.value = ""; }} />
+      <input ref={gallery} type="file" accept={GALLERY_ACCEPT} multiple hidden onChange={(e) => { add(e.target.files, "gallery"); e.target.value = ""; }} />
 
       {!current && (
         <>
